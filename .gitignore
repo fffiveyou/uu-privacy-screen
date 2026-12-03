@@ -1,0 +1,9 @@
+# Personal preview and local settings
+解锁界面预览.jpg
+*.user
+*.suo
+*.pdb
+*.log
+*.tmp
+/bin/
+/obj/
