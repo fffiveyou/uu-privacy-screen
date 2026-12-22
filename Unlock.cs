@@ -112,6 +112,9 @@ namespace UUPrivacy
             ClientSize = new Size(380, 294); AutoScaleMode = AutoScaleMode.Dpi;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false; StartPosition = FormStartPosition.CenterParent;
+            BackColor = Surface.Paper; ForeColor = Surface.Ink;
+            feedback.ForeColor = Color.FromArgb(169, 57, 37);
+            entry.AccessibleName = "防窥应用密码"; confirmation.AccessibleName = "确认防窥应用密码";
             var description = new Label { Text = "首次使用，请设置本应用的独立解锁密码。", AutoSize = true, Left = 20, Top = 18 };
             var first = new Label { Text = "密码", AutoSize = true, Left = 20, Top = 58 };
             var second = new Label { Text = "再次输入", AutoSize = true, Left = 20, Top = 123 };
@@ -122,6 +125,8 @@ namespace UUPrivacy
             save.Text = "保存密码"; save.SetBounds(250, 238, 110, 38);
             var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel };
             cancel.SetBounds(130, 238, 108, 38);
+            Surface.Style(save, true); Surface.Style(cancel, false);
+            description.ForeColor = Surface.Teal;
             save.Click += delegate { Save(); };
             Controls.AddRange(new Control[] { description, first, entry, second, confirmation, feedback, save, cancel });
             AcceptButton = save; CancelButton = cancel;
@@ -354,13 +359,19 @@ namespace UUPrivacy
             Font = new Font("Microsoft YaHei UI", 11);
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
             StartPosition = FormStartPosition.Manual; ClientSize = new Size(320, 274);
-            request.SetBounds(16, 16, 300, 33); progress.SetBounds(16, 50, 300, 30);
+            BackColor = Surface.Paper; ForeColor = Surface.Ink;
+            request.SetBounds(16, 12, 288, 34); progress.SetBounds(16, 47, 288, 30);
+            request.Font = new Font("Microsoft YaHei UI", 12, FontStyle.Bold);
+            request.ForeColor = Surface.Teal;
+            progress.ForeColor = Surface.Slate;
+            request.TextAlign = progress.TextAlign = ContentAlignment.MiddleCenter;
             Controls.Add(request); Controls.Add(progress);
             for (int i = 0; i < 10; i++)
             {
                 int n = (i + 1) % 10;
                 var b = new Button { Text = n.ToString(), TabStop = false };
                 b.SetBounds(16 + (i == 9 ? 1 : i % 3) * 98, 84 + i / 3 * 46, 90, 40);
+                Surface.Style(b, false);
                 b.Click += delegate { SelectDigit(n); };
                 Controls.Add(b);
             }

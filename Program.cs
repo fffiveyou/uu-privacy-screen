@@ -32,13 +32,91 @@ namespace UUPrivacy
     }
 
 
+    static class Surface
+    {
+        internal static readonly Color Ink = Color.FromArgb(24, 45, 65);
+        internal static readonly Color Slate = Color.FromArgb(79, 101, 119);
+        internal static readonly Color Teal = Color.FromArgb(0, 116, 106);
+        internal static readonly Color Paper = Color.FromArgb(243, 247, 249);
+
+        internal static void Style(Button b, bool primary)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.UseVisualStyleBackColor = false;
+            b.ForeColor = primary ? Color.White : Ink;
+            b.BackColor = primary ? Teal : Color.White;
+            b.FlatAppearance.BorderSize = primary ? 0 : 1;
+            b.FlatAppearance.BorderColor = Color.FromArgb(205, 219, 228);
+            b.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(0, 96, 88) : Color.FromArgb(227, 244, 241);
+            b.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(0, 81, 76) : Color.FromArgb(207, 232, 229);
+        }
+
+        internal static void BuildPanel(Form panel, Label status, Label connection, Button toggle, Button preview,
+            Label wallpaperStatus, Button chooseWallpaper, Button followDesktop, CheckBox login, Label hint)
+        {
+            panel.SuspendLayout();
+            panel.AutoScaleDimensions = new SizeF(96, 96);
+            panel.AutoScaleMode = AutoScaleMode.Dpi;
+            panel.Font = new Font("Microsoft YaHei UI", 10f);
+            panel.BackColor = Paper; panel.ForeColor = Ink;
+            panel.ClientSize = new Size(454, 426);
+            var banner = new Panel { BackColor = Color.FromArgb(16, 46, 65) };
+            banner.SetBounds(0, 0, 454, 124);
+            banner.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (var fill = new System.Drawing.Drawing2D.LinearGradientBrush(banner.ClientRectangle,
+                    banner.BackColor, Color.FromArgb(23, 84, 93), 15f))
+                    g.FillRectangle(fill, banner.ClientRectangle);
+                var saved = g.Save();
+                g.ScaleTransform(banner.Width / 454f, banner.Height / 124f);
+                using (var lines = new Pen(Color.FromArgb(42, 129, 235, 211), 1))
+                using (var border = new Pen(Color.FromArgb(146, 235, 212), 2.6f))
+                using (var glass = new SolidBrush(Color.FromArgb(36, 100, 233, 206)))
+                {
+                    for (int r = 43; r <= 105; r += 15) g.DrawEllipse(lines, 380-r, 62-r, 2*r, 2*r);
+                    var shape = new Point[] {new Point(380,30),new Point(407,41),new Point(404,70),
+                        new Point(396,82),new Point(380,94),new Point(364,82),new Point(356,70),new Point(353,41)};
+                    g.FillPolygon(glass, shape); g.DrawPolygon(border, shape);
+                    g.DrawArc(border, 374, 48, 12, 16, 180, 180);
+                    g.FillRectangle(border.Brush, 370, 56, 20, 15);
+                }
+                g.Restore(saved);
+            };
+            var brand = new Label { Text = "UU   /   远程防窥", ForeColor = Color.FromArgb(154, 236, 216),
+                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
+            brand.SetBounds(23, 16, 268, 22);
+            status.SetBounds(20, 39, 292, 43);
+            status.ForeColor = Color.White; status.Font = new Font("Microsoft YaHei UI", 18f, FontStyle.Bold);
+            connection.SetBounds(23, 85, 310, 26); connection.ForeColor = Color.FromArgb(211, 229, 237);
+            brand.BackColor = status.BackColor = connection.BackColor = Color.Transparent;
+            banner.Controls.AddRange(new Control[] {brand, status, connection});
+            toggle.SetBounds(24, 145, 244, 44);
+            preview.SetBounds(280, 145, 150, 44); preview.Text = "预览 15 秒";
+            wallpaperStatus.SetBounds(22, 212, 410, 26);
+            wallpaperStatus.AutoEllipsis = true; wallpaperStatus.UseMnemonic = false;
+            chooseWallpaper.SetBounds(24, 243, 197, 36); chooseWallpaper.Text = "选择锁屏壁纸…";
+            followDesktop.SetBounds(233, 243, 197, 36); followDesktop.Text = "跟随桌面壁纸";
+            login.SetBounds(24, 294, 410, 30); login.Text = "登录 Windows 后在托盘运行";
+            hint.SetBounds(24, 340, 406, 67);
+            hint.Padding = new Padding(12, 10, 8, 6);
+            hint.BackColor = Color.FromArgb(226, 238, 241); hint.ForeColor = Slate;
+            hint.Font = new Font("Microsoft YaHei UI", 9f);
+            Style(toggle, true); Style(preview, false);
+            Style(chooseWallpaper, false); Style(followDesktop, false);
+            panel.Controls.AddRange(new Control[] {banner, toggle, preview, chooseWallpaper, followDesktop,
+                wallpaperStatus, login, hint});
+            panel.ResumeLayout(true);
+        }
+    }
+
     sealed class TrayApp : ApplicationContext
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "UUPrivacyReminder";
         const string PreferencesKey = @"Software\UUPrivacy";
         readonly Form panel = new Form();
-        readonly Label status = new Label(), hint = new Label();
+        readonly Label status = new Label(), hint = new Label(), connection = new Label();
         readonly Button toggle = new Button();
         readonly Button preview = new Button();
         readonly Button chooseWallpaper = new Button(), followDesktop = new Button();
@@ -71,25 +149,14 @@ namespace UUPrivacy
             wake = command;
             previewOnly = startupPreview = timedPreview;
             panel.Text = "UU 远程防窥"; panel.Icon = appIcon;
-            panel.Font = new Font("Microsoft YaHei UI", 10f);
-            panel.ClientSize = new Size(400, 306);
-            panel.AutoScaleMode = AutoScaleMode.Dpi;
+            Surface.BuildPanel(panel, status, connection, toggle, preview, wallpaperStatus,
+                chooseWallpaper, followDesktop, login, hint);
             panel.StartPosition = FormStartPosition.CenterScreen;
             panel.FormBorderStyle = FormBorderStyle.FixedDialog;
             panel.MaximizeBox = false;
             panel.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; panel.Hide(); }
             };
-            status.SetBounds(22, 20, 358, 40); status.AutoEllipsis = true;
-            toggle.SetBounds(22, 70, 172, 40);
-            preview.SetBounds(206, 70, 172, 40); preview.Text = "预览 15 秒";
-            chooseWallpaper.SetBounds(22, 127, 172, 34); chooseWallpaper.Text = "选择锁屏壁纸…";
-            followDesktop.SetBounds(206, 127, 172, 34); followDesktop.Text = "跟随桌面壁纸";
-            wallpaperStatus.SetBounds(22, 170, 356, 32); wallpaperStatus.AutoEllipsis = true;
-            login.SetBounds(22, 215, 360, 30); login.Text = "登录 Windows 后在托盘运行";
-            hint.SetBounds(22, 254, 366, 43);
-            panel.Controls.AddRange(new Control[] { status, toggle, preview, chooseWallpaper, followDesktop,
-                wallpaperStatus, login, hint });
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(PreferencesKey))
@@ -179,7 +246,8 @@ namespace UUPrivacy
         }
         void RefreshPanel()
         {
-            status.Text = (Covered ? (previewUntil > 0 ? "正在预览防窥屏" : "防窥已开启") : "防窥已关闭") + "　·　" + lastState;
+            status.Text = Covered ? (previewUntil > 0 ? "正在预览防窥屏" : "防窥已开启") : "防窥已关闭";
+            connection.Text = lastState;
             toggle.Text = Covered ? "退出防窥模式" : "开启防窥";
             preview.Enabled = !Covered;
             chooseWallpaper.Enabled = !Covered;
@@ -368,6 +436,8 @@ namespace UUPrivacy
             var msg = new Label { Text = "UU 远程已连接约 3 分钟，开启本机防窥吗？", AutoSize = true, Left = 15, Top = 18 };
             var yes = new Button { Text = "开启防窥", Left = 15, Top = 68, Width = 156, Height = 40 };
             var no = new Button { Text = "本次不开", Left = 184, Top = 68, Width = 166, Height = 40 };
+            prompt.BackColor = Surface.Paper; prompt.ForeColor = Surface.Ink;
+            Surface.Style(yes, true); Surface.Style(no, false);
             yes.Click += delegate { Switch(true, false); };
             no.Click += delegate { ClosePrompt(); reminder.Choose(); };
             var current = prompt;
