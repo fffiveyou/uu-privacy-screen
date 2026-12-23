@@ -16,17 +16,26 @@ namespace UUPrivacy
     {
         [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
         [STAThread]
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
+            bool preview = args.Contains("--preview");
+            if (!preview && !args.Contains("--tray-worker"))
+                return new Recovery().Supervise(args.Contains("--tray"));
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool first;
             using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\UUPrivacy.ShowPanel.v1", out first))
             {
-                if (!first) { wake.Set(); return; }
+                if (!first) { if (!args.Contains("--tray")) wake.Set(); return 0; }
                 using (var app = new TrayApp(wake, args.Contains("--tray"), args.Contains("--preview")))
+                {
+                    Recovery.Log("started");
                     Application.Run(app);
+                    string reason = Recovery.ShuttingDown ? "session_end" : app.ExitReason;
+                    Recovery.Log("exited reason=" + reason);
+                    return !preview && (reason == "unexpected" || reason == "panel_lost") ? 70 : 0;
+                }
             }
         }
     }
@@ -123,7 +132,10 @@ namespace UUPrivacy
         readonly Label wallpaperStatus = new Label();
         string wallpaperPath;
         readonly CheckBox login = new CheckBox();
-        readonly NotifyIcon tray = new NotifyIcon();
+        NotifyIcon tray;
+        readonly Recovery recovery = new Recovery();
+        internal string ExitReason = "unexpected";
+        long nextTrayCheck;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly HostProbe probe = new HostProbe();
@@ -155,6 +167,7 @@ namespace UUPrivacy
             panel.FormBorderStyle = FormBorderStyle.FixedDialog;
             panel.MaximizeBox = false;
             panel.FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (e.CloseReason == CloseReason.WindowsShutDown) ExitReason = "session_end";
                 if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; panel.Hide(); }
             };
             try
@@ -183,13 +196,30 @@ namespace UUPrivacy
             menu.Items.Add("打开控制面板", null, delegate { ShowPanel(); });
             var action = menu.Items.Add("开启防窥", null, delegate { if (Covered) ShowPanel(); else Switch(true, false); });
             menu.Opening += delegate { action.Text = Covered ? "打开解锁面板" : "开启防窥"; };
-            menu.Items.Add("退出应用", null, delegate { if (Covered) RequestPassword(); else ExitThread(); });
-            tray.Icon = appIcon; tray.Text = "UU 远程防窥"; tray.ContextMenuStrip = menu;
-            tray.DoubleClick += delegate { ShowPanel(); }; tray.Visible = true;
+            menu.Items.Add("退出应用", null, delegate { if (Covered) RequestPassword(); else { ExitReason = "user_exit"; ExitThread(); } });
+            if (timedPreview) ExitReason = "preview";
+            InstallTray();
             RefreshPanel();
             if (!hidden || timedPreview) ShowPanel();
             clock.Tick += delegate { Tick(); };
             clock.Start();
+        }
+
+        void InstallTray()
+        {
+            if (tray != null) { tray.Visible = false; tray.Dispose(); }
+            tray = new NotifyIcon { Icon = appIcon, Text = "UU 远程防窥", ContextMenuStrip = menu };
+            tray.DoubleClick += delegate { ShowPanel(); };
+            tray.Visible = true;
+        }
+
+        void CheckTray(long ms)
+        {
+            if (ms < nextTrayCheck || Recovery.ShuttingDown) return;
+            nextTrayCheck = ms + 15000;
+            if (!recovery.NeedsRepair(Recovery.Present(tray))) return;
+            InstallTray();
+            Recovery.Log("tray_rebuilt");
         }
 
         static string StartupCommand() { return "\"" + Application.ExecutablePath + "\" --tray"; }
@@ -395,7 +425,14 @@ namespace UUPrivacy
         async void Tick()
         {
             if (quitting) return;
-            if (wake.WaitOne(0)) ShowPanel();
+            if (panel.IsDisposed && !Covered)
+            {
+                if (ExitReason == "unexpected") ExitReason = "panel_lost";
+                ExitThread();
+                return;
+            }
+            CheckTray(elapsed.ElapsedMilliseconds);
+            if (wake.WaitOne(0) && !panel.IsDisposed) ShowPanel();
             if (startupPreview) { startupPreview = false; Switch(true, true); if (!Covered) { ExitThread(); return; } }
             long ms = elapsed.ElapsedMilliseconds;
             if (previewUntil > 0 && ms >= previewUntil)
@@ -418,7 +455,7 @@ namespace UUPrivacy
             Link state;
             try { state = await Task.Run(() => probe.Read()); }
             finally { probing = false; }
-            if (quitting) return;
+            if (quitting || panel.IsDisposed) return;
             nextProbe = elapsed.ElapsedMilliseconds + 4000;
             UpdateInputMode(state);
             lastState = state == Link.Streaming ? "检测到 UU 被控串流" :

@@ -50,3 +50,15 @@ Check-State $r Offline     200 $false $false
 Check-State $r Streaming   205 $false $false
 Check-State $r Streaming   385 $false $true
 'PASS: 180-second threshold, both choices, prior manual activation, transient/unknown signals, disconnect and reconnect.'
+
+$recovery = $assembly.GetType('UUPrivacy.Recovery', $true)
+$guard = [Activator]::CreateInstance($recovery, $true)
+$delay = $recovery.GetMethod('Delay', $flags)
+$repair = $recovery.GetMethod('NeedsRepair', $flags)
+foreach ($case in @(@(0,3000),@(5,6000),@(12,0),@(600,6000))) {
+    if ($delay.Invoke($guard, [object[]]@([long]$case[0])) -ne $case[1]) { throw 'Recovery limit' }
+}
+foreach ($case in @(@($false,$false),@($true,$false),@($false,$false),@($false,$true))) {
+    if ($repair.Invoke($guard, [object[]]@($case[0])) -ne $case[1]) { throw 'Tray probe' }
+}
+'PASS: bounded restarts, expiry, icon recovery and transient misses.'
