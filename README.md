@@ -2,9 +2,9 @@
 
 Windows 桌面防窥工具，配合 UU 远程使用。本机显示锁屏风格的壁纸、时钟和密码输入界面，远端通过兼容的屏幕采集方式继续查看和操作桌面。
 
-## 使用
+## 使用（v0.1.2）
 
-下载 [UUPrivacy.exe](https://github.com/fffiveyou/uu-privacy-screen/raw/refs/heads/main/UUPrivacy.exe)，在被控电脑上运行。
+下载 [UUPrivacy.exe](https://github.com/fffiveyou/uu-privacy-screen/releases/latest/download/UUPrivacy.exe)，在被控电脑上运行。
 
 - 首次开启或预览防窥时，按提示设置本应用的独立解锁密码。
 - 点 **预览 15 秒** 检查本机和远端画面，再点 **开启防窥**。
