@@ -276,9 +276,11 @@ namespace UUPrivacy
         }
         void RefreshPanel()
         {
-            status.Text = Covered ? (previewUntil > 0 ? "正在预览防窥屏" : "防窥已开启") : "防窥已关闭";
+            bool previewing = Covered && previewUntil > 0;
+            status.Text = previewing ? "防窥预览  " + Reminder.Remaining(previewUntil, elapsed.ElapsedMilliseconds) + " 秒"
+                : Covered ? "防窥已开启" : "防窥已关闭";
             connection.Text = lastState;
-            toggle.Text = Covered ? "退出防窥模式" : "开启防窥";
+            toggle.Text = previewing ? "结束预览" : Covered ? "退出防窥模式" : "开启防窥";
             preview.Enabled = !Covered;
             chooseWallpaper.Enabled = !Covered;
             followDesktop.Enabled = !Covered && !String.IsNullOrEmpty(wallpaperPath);
@@ -330,7 +332,6 @@ namespace UUPrivacy
                 }
                 finally { configuringPassword = false; }
             }
-            if (!timed) { reminder.Choose(); ClosePrompt(); }
             if (!enable)
             {
                 DropWindows(); previewUntil = 0; RefreshPanel();
@@ -351,9 +352,13 @@ namespace UUPrivacy
                 if (!timed && streaming) PreparePhonePanel();
                 Rebuild();
                 previewUntil = timed ? elapsed.ElapsedMilliseconds + 15000 : 0;
+                // Only a completed full activation counts as a decision. Neither
+                // a cancelled setup nor ending a preview consumes the reminder.
+                reminder.Activated(timed);
+                ClosePrompt();
                 RefreshPanel();
             }
-            catch (Exception ex) { DropWindows(); RefreshPanel(); Error("防窥未开启。\r\n" + ex.Message); }
+            catch (Exception ex) { DropWindows(); previewUntil = 0; RefreshPanel(); Error("防窥未开启。\r\n" + ex.Message); }
         }
         static string Geometry(Screen[] displays)
         {
@@ -443,6 +448,7 @@ namespace UUPrivacy
             }
             if (Covered)
             {
+                if (previewUntil > 0 && panel.Visible) RefreshPanel();
                 if (geometry != Geometry(Screen.AllScreens))
                 {
                     try { Rebuild(); }
@@ -461,8 +467,8 @@ namespace UUPrivacy
             lastState = state == Link.Streaming ? "检测到 UU 被控串流" :
                 state == Link.Offline ? "当前未检测到串流" : "连接状态待确认";
             bool ask = reminder.Update(state, elapsed.ElapsedMilliseconds / 1000, Covered && previewUntil == 0);
-            if (!reminder.InSession) ClosePrompt();
-            if (ask && !Covered && prompt == null) ShowPrompt();
+            if (!ask || Covered || configuringPassword) ClosePrompt();
+            else if (prompt == null) ShowPrompt();
             RefreshPanel();
         }
         void ShowPrompt()

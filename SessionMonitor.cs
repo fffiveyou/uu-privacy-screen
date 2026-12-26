@@ -94,6 +94,16 @@ namespace UUPrivacy
 
         internal void Choose() { if (InSession) Handled = true; }
 
+        internal void Activated(bool preview)
+        {
+            if (!preview) Choose();
+        }
+
+        internal static long Remaining(long deadlineMs, long nowMs)
+        {
+            return Math.Max(0L, deadlineMs - nowMs + 999L) / 1000L;
+        }
+
         internal bool Update(Link state, long seconds, bool covered)
         {
             if (state == Link.Offline)

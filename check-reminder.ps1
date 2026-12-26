@@ -51,6 +51,29 @@ Check-State $r Streaming   205 $false $false
 Check-State $r Streaming   385 $false $true
 'PASS: 180-second threshold, both choices, prior manual activation, transient/unknown signals, disconnect and reconnect.'
 
+$activated = $policy.GetMethod('Activated', $flags)
+$r = New-Reminder
+Check-State $r Streaming 0 $false $false
+[void]$activated.Invoke($r, [object[]]@($true))
+# Early preview exit: no full activation and no explicit choice.
+Check-State $r Streaming 179 $false $false
+Check-State $r Streaming 180 $false $true
+Check-State $r Unknown   181 $false $false
+Check-State $r Streaming 185 $false $true
+[void]$activated.Invoke($r, [object[]]@($false))
+Check-State $r Streaming 190 $false $false
+Check-State $r Streaming 400 $false $false
+Check-State $r Offline   410 $false $false
+Check-State $r Offline   415 $false $false
+Check-State $r Streaming 420 $false $false
+Check-State $r Streaming 600 $false $true
+$remaining = $policy.GetMethod('Remaining', [Reflection.BindingFlags]'Static,NonPublic')
+foreach ($case in @(@(0,15),@(1,15),@(999,15),@(1000,14),@(14999,1),@(15000,0),@(16500,0))) {
+    $actual = $remaining.Invoke($null, [object[]]@([long]15000, [long]$case[0]))
+    if ($actual -ne $case[1]) { throw "Preview countdown at $($case[0])" }
+}
+'PASS: early preview exit, interruption, full activation, reconnection and countdown boundaries.'
+
 $recovery = $assembly.GetType('UUPrivacy.Recovery', $true)
 $guard = [Activator]::CreateInstance($recovery, $true)
 $delay = $recovery.GetMethod('Delay', $flags)
