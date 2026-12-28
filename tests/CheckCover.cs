@@ -1,6 +1,6 @@
-// Compile alongside PrivacyScreen.cs with /main:UUPrivacy.CoverCheck, x64.
-// Example from the project root in Windows PowerShell (omit /define:CANDIDATE for the old code):
-// & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /codepage:65001 /platform:x64 /target:exe /define:CANDIDATE /main:UUPrivacy.CoverCheck "/out:$env:TEMP\CheckCover.exe" tests\CheckCover.cs PrivacyScreen.cs
+// Compile with the production sources, /main:UUPrivacy.CoverCheck, x64.
+// From the project root in Windows PowerShell:
+// & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /codepage:65001 /platform:x64 /target:exe /define:CANDIDATE /main:UUPrivacy.CoverCheck "/out:$env:TEMP\CheckCover.exe" tests\CheckCover.cs PrivacyScreen.cs Program.cs Unlock.cs Recovery.cs SessionMonitor.cs
 // & "$env:TEMP\CheckCover.exe"
 // Uses a temporary non-interactive desktop. Never switch to it.
 using System;
@@ -37,7 +37,7 @@ namespace UUPrivacy
             });
             worker.IsBackground = true;
             worker.Start();
-            if (!worker.Join(15000)) return 3;
+            if (!worker.Join(40000)) return 3;
             CloseDesktop(desktop);
             return result;
         }
@@ -98,8 +98,133 @@ namespace UUPrivacy
                 Check(failure == null, "worker disposal");
             }
         }
+        // Exercise our own controls on this test desktop, without global input.
+        static void RaiseEvent(Control target, string name, EventArgs args)
+        {
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            target.GetType().GetMethod(name, flags).Invoke(target, new object[] { args });
+        }
+        static void Pump(int ms)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < ms) { Application.DoEvents(); Thread.Sleep(8); }
+        }
+        static void CheckWakeAndIdle()
+        {
+            int wakes = 0;
+            var rect = new Rectangle(0, 0, 820, 640);
+            var click = new MouseEventArgs(MouseButtons.Left, 1, 8, 8, 0);
+            using (var cover = new PrivacyScreen(rect, null, delegate { wakes++; }, false))
+            using (var corner = new PrivacyScreen(new Rectangle(10,10,36,36), null, delegate { wakes++; }, true))
+            {
+                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Space));
+                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Enter));
+                RaiseEvent(cover, "OnMouseDown", new MouseEventArgs(MouseButtons.Right, 1, 8, 8, 0));
+                Check(wakes == 0, "no keyboard or secondary button activation");
+                RaiseEvent(cover, "OnMouseDown", click);
+                Check(wakes == 1, "local click");
+                cover.AllowRemoteInput(true);
+                RaiseEvent(cover, "OnMouseDown", click);
+                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Space));
+                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Enter));
+                Check(wakes == 1, "remote typing and ordinary clicks");
+                RaiseEvent(corner, "OnMouseDown", click);
+                Check(wakes == 2, "explicit corner button");
+            }
+            for (int i = 0; i < 16; ++i)
+                Check(TrayApp.CanWake((i&1)!=0,(i&2)!=0,(i&4)!=0,(i&8)!=0) == (i==3), "wake conditions");
+            int attempts = 0;
+            Check(StreamCursor.RetryRestore(delegate { return ++attempts == 2; }) && attempts == 2, "restore retry");
+            attempts = 0;
+            Check(!StreamCursor.RetryRestore(delegate { attempts++; return false; }) && attempts == 3, "bounded retries");
+            var marker = new ManualResetEvent(false);
+            var calls = new List<bool>();
+            bool fail = false;
+            using (var cursor = new StreamCursor(marker, delegate(bool show) { calls.Add(show); return !fail; }))
+            {
+                Check(cursor.SetHidden(true) && marker.WaitOne(0), "arm restore before hiding");
+                Check(cursor.SetHidden(true) && calls.Count == 1, "no duplicate hide");
+                fail = true;
+                Check(!cursor.SetHidden(false) && marker.WaitOne(0), "retain guard on failure");
+                fail = false;
+                Check(cursor.SetHidden(false) && !marker.WaitOne(0), "release guard on success");
+                fail = true;
+                Check(!cursor.SetHidden(true) && !marker.WaitOne(0), "hide failed");
+                fail = false;
+                Check(cursor.SetHidden(true), "arm before dispose");
+            }
+            Check(calls.Count == 6 && calls[5], "restore on dispose");
+            Console.WriteLine("PASS: 16 panel states, local/remote click, cursor guard (mock system calls)");
+            int unlocks = 0;
+            using (var form = new PasswordWindow(SystemIcons.Application, null, rect, delegate { unlocks++; }))
+            {
+                form.Show(); Pump(100);
+                TextBox field = null;
+                foreach (Control item in form.Controls) if (item is TextBox) field = (TextBox)item;
+                Check(field != null && field.TextLength == 0, "empty entry on open");
+                Pump(1700);
+                field.Text = "test";
+                Pump(13700);
+                Check(!form.IsDisposed && field.TextLength == 4, "entry resets idle deadline");
+                Pump(1700);
+                Check(form.IsDisposed && unlocks == 0, "idle closes prompt only");
+            }
+            using (var form = new PasswordWindow(SystemIcons.Application, null, rect, delegate { unlocks++; }))
+            {
+                form.Show(); Pump(100);
+                var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var result = form.GetType().GetMethod("ProcessCmdKey", flags).Invoke(form,
+                    new object[] { new Message(), Keys.Escape });
+                Check((bool)result && form.IsDisposed && unlocks == 0, "Esc");
+            }
+            Console.WriteLine("PASS: 15 second idle, activity reset and Esc");
+        }
+
+        static void RenderPanel()
+        {
+            using (var panel = new Form())
+            {
+                var toggle = new Button { Text = "退出防窥模式" };
+                var preview = new Button { Enabled = false };
+                var wake = new Button();
+                var hidePointer = new CheckBox { Checked = true };
+                var status = new Label { Text = "防窥已开启" };
+                var connection = new Label { Text = "检测到 UU 被控串流" };
+                var wallpaper = new Label { Text = "壁纸　跟随桌面壁纸" };
+                var hint = new Label { Text = "点「串流唤醒」在电脑上输入密码。\r\n手机端可点「退出防窥模式」完成确认。" };
+                panel.FormBorderStyle = FormBorderStyle.None;
+                Surface.BuildPanel(panel, status, connection, toggle, preview, wallpaper,
+                    new Button { Enabled = false }, new Button { Enabled = false },
+                    new CheckBox { Checked = true }, hint, wake, hidePointer);
+                int wakes = 0;
+                TrayApp.BindWakeClick(wake, delegate { wakes++; });
+                panel.Show(); Pump(60);
+                wake.PerformClick();
+                RaiseEvent(wake, "OnMouseClick", new MouseEventArgs(MouseButtons.Right, 1, 5, 5, 0));
+                Check(wakes == 0, "no keyboard or secondary activation of wake button");
+                RaiseEvent(wake, "OnMouseClick", new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0));
+                wake.Enabled = false;
+                RaiseEvent(wake, "OnMouseClick", new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0));
+                Check(wakes == 1, "only enabled primary click wakes");
+                wake.Enabled = true;
+                Console.WriteLine("PASS: panel button primary click only");
+                Check(wake.Text == "串流唤醒" && !wake.Bounds.IntersectsWith(preview.Bounds) &&
+                    wake.Right <= panel.ClientSize.Width && !toggle.Bounds.IntersectsWith(preview.Bounds), "panel layout");
+                using (var bitmap = new Bitmap(panel.Width, panel.Height))
+                {
+                    panel.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "panel.png"),
+                        System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+
         static void Run(IntPtr desktop)
         {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            RenderPanel();
+            CheckWakeAndIdle();
             var left = new Rectangle(0, 0, 500, 300);
             var right = new Rectangle(500, 0, 500, 300);
             using (var first = new PrivacyScreen(left, null, delegate {}, false))

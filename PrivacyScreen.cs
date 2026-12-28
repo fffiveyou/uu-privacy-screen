@@ -29,7 +29,7 @@ namespace UUPrivacy
         Image signInBackdrop;
         readonly Action askPassword;
         readonly bool corner;
-        bool passThrough, disposingCover;
+        bool passThrough, disposingCover, hovered;
         public PrivacyScreen(Rectangle bounds, Image background, Action unlock, bool cornerOnly)
         {
             wallpaper = background;
@@ -73,16 +73,20 @@ namespace UUPrivacy
             const int mask = 0x08000000 | 0x20;
             SetStyle(Handle, -20, new IntPtr(allow ? style | mask : style & ~(long)mask));
         }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            if (corner) { hovered = true; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (corner) { hovered = false; Invalidate(); }
+        }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (!passThrough && e.Button == MouseButtons.Left) askPassword();
-        }
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (!passThrough && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space))
-            { e.SuppressKeyPress = true; askPassword(); return; }
-            base.OnKeyDown(e);
         }
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
@@ -188,7 +192,7 @@ namespace UUPrivacy
             if (corner)
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.FromArgb(54, 61, 68));
+                g.Clear(hovered ? Color.FromArgb(0, 137, 123) : Color.FromArgb(54, 61, 68));
                 using (var pen = new Pen(Color.White, Math.Max(1.5f, w * .045f)))
                 {
                     g.DrawArc(pen, w * .37f, h * .24f, w * .26f, h * .36f, 180, 180);

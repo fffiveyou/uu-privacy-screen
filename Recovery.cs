@@ -9,6 +9,109 @@ using System.Windows.Forms;
 
 namespace UUPrivacy
 {
+    // Only a supervised worker may hide the shared Windows cursor. The launcher
+    // holds a separate recovery flag for each worker, including duplicate starts.
+    internal sealed class StreamCursor : IDisposable
+    {
+        const string Flag = "UU_PRIVACY_CURSOR_GUARD";
+        [DllImport("Magnification.dll", ExactSpelling = true)]
+        static extern bool MagInitialize();
+        [DllImport("Magnification.dll", ExactSpelling = true)]
+        static extern bool MagShowSystemCursor(bool show);
+        [DllImport("Magnification.dll", ExactSpelling = true)]
+        static extern bool MagUninitialize();
+        readonly System.Threading.EventWaitHandle pending;
+        readonly Func<bool, bool> setVisible;
+        bool hidden;
+
+        internal StreamCursor(System.Threading.EventWaitHandle marker, Func<bool, bool> change)
+        { pending = marker; setVisible = change; }
+
+        static bool RestoreAfterExit()
+        {
+            try
+            {
+                if (!MagInitialize()) return false;
+                try { return MagShowSystemCursor(true); }
+                finally { MagUninitialize(); }
+            }
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+        static bool Change(bool show)
+        {
+            try
+            {
+                if (show)
+                {
+                    if (!MagShowSystemCursor(true)) return false;
+                    MagUninitialize();
+                    return true;
+                }
+                if (!MagInitialize()) return false;
+                if (MagShowSystemCursor(false)) return true;
+                MagUninitialize();
+                return false;
+            }
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+        internal static StreamCursor ForWorker()
+        {
+            var name = Environment.GetEnvironmentVariable(Flag);
+            System.Threading.EventWaitHandle marker = null;
+            if (!String.IsNullOrEmpty(name))
+            {
+                try { System.Threading.EventWaitHandle.TryOpenExisting(name, out marker); }
+                catch (UnauthorizedAccessException) { }
+            }
+            return new StreamCursor(marker, Change);
+        }
+        internal static bool RetryRestore(Func<bool> restore)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                if (i > 0) Thread.Sleep(150);
+                if (restore()) return true;
+            }
+            return false;
+        }
+        internal static int RunWorker(ProcessStartInfo info)
+        {
+            string name = @"Local\UUPrivacy.Cursor." + Guid.NewGuid().ToString("N");
+            using (var marker = new System.Threading.EventWaitHandle(false,
+                System.Threading.EventResetMode.ManualReset, name))
+            {
+                info.EnvironmentVariables[Flag] = name;
+                using (var child = Process.Start(info))
+                {
+                    child.WaitForExit();
+                    if (marker.WaitOne(0) && !RetryRestore(RestoreAfterExit)) Recovery.Log("cursor_restore_failed");
+                    return child.ExitCode;
+                }
+            }
+        }
+        internal bool SetHidden(bool hide)
+        {
+            if (hide == hidden) return true;
+            if (pending == null) return false;
+            if (hide && !pending.Set()) return false;
+            if (!setVisible(!hide))
+            {
+                if (hide) pending.Reset();
+                return false;
+            }
+            hidden = hide;
+            if (!hide) pending.Reset();
+            return true;
+        }
+        public void Dispose()
+        {
+            SetHidden(false);
+            if (pending != null) pending.Dispose();
+        }
+    }
+
     internal sealed class Recovery
     {
         [DllImport("user32.dll")]
@@ -64,11 +167,7 @@ namespace UUPrivacy
                 {
                     var info = new ProcessStartInfo(Application.ExecutablePath,
                         tray ? "--tray-worker --tray" : "--tray-worker") { UseShellExecute = false };
-                    using (var child = Process.Start(info))
-                    {
-                        child.WaitForExit();
-                        code = child.ExitCode;
-                    }
+                    code = StreamCursor.RunWorker(info);
                 }
                 catch (System.ComponentModel.Win32Exception ex)
                 {

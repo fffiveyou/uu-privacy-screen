@@ -199,6 +199,16 @@ namespace UUPrivacy
         bool checking, ready;
         float scale = 1f;
 
+        const int IdleTimeoutMs = 15000;
+        readonly Timer idle = new Timer { Interval = IdleTimeoutMs };
+
+        void RestartIdle()
+        {
+            if (!ready || !Visible || Disposing || IsDisposed) return;
+            idle.Stop();
+            idle.Start();
+        }
+
         internal PasswordWindow(Icon icon, Bitmap background, Rectangle display, Action onSuccess)
         {
             unlock = onSuccess; Icon = icon; backdrop = background;
@@ -232,13 +242,21 @@ namespace UUPrivacy
 
             Controls.AddRange(new Control[] { title, entry, feedback, forgot, back, submit });
             AcceptButton = submit; ActiveControl = entry;
+            KeyPreview = true;
+            idle.Tick += delegate { idle.Stop(); Close(); };
+            KeyDown += delegate { RestartIdle(); };
+            entry.TextChanged += delegate { RestartIdle(); };
+            MouseDown += delegate { RestartIdle(); };
+            foreach (Control control in Controls)
+                control.MouseDown += delegate { RestartIdle(); };
             ready = true; Arrange();
             Shown += async delegate {
-                Arrange(); Activate(); entry.Focus();
+                if (Disposing || IsDisposed) return;
+                Arrange(); Activate(); entry.Focus(); RestartIdle();
                 string name = await System.Threading.Tasks.Task.Run(() => WindowsAccount.DisplayName());
                 if (!Disposing && !IsDisposed) title.Text = name;
             };
-            FormClosed += delegate { entry.Clear(); };
+            FormClosed += delegate { ready = false; idle.Stop(); entry.Clear(); };
         }
         void StyleButton(Button button, string text, string label, Color fill, Font font)
         {
@@ -325,7 +343,7 @@ namespace UUPrivacy
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { ready = false; nameFont.Dispose(); arrowFont.Dispose(); }
+            if (disposing) { ready = false; idle.Dispose(); nameFont.Dispose(); arrowFont.Dispose(); }
             base.Dispose(disposing);
         }
         protected override bool ProcessCmdKey(ref Message message, Keys key)
@@ -336,6 +354,7 @@ namespace UUPrivacy
         async void Check()
         {
             if (checking) return;
+            RestartIdle();
             checking = true; submit.Enabled = false;
             string value = entry.Text; entry.Clear();
             bool ok = await System.Threading.Tasks.Task.Run(() => AppPassword.Matches(value));
