@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -210,6 +211,119 @@ namespace UUPrivacy
                 g.DrawString(now.ToString("M月d日 dddd", new System.Globalization.CultureInfo("zh-CN")),
                     date, Brushes.White, w / 2f, h * .36f, center);
             }
+        }
+    }
+
+    // A later topmost window can overtake a cover without changing monitor geometry.
+    // Run only while covered. Never activate, hide, or reposition another app.
+    internal sealed class CoverOrder : IDisposable
+    {
+        delegate bool Visit(IntPtr hwnd, IntPtr data);
+        delegate void WinEvent(IntPtr hook, uint type, IntPtr hwnd, int obj, int child, uint thread, uint time);
+        [DllImport("user32")] static extern bool EnumWindows(Visit visit, IntPtr data);
+        [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32")] static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+        [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("user32")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
+        [DllImport("user32")] static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module,
+            WinEvent callback, uint process, uint thread, uint flags);
+        [DllImport("user32")] static extern bool UnhookWinEvent(IntPtr hook);
+        [StructLayout(LayoutKind.Sequential)]
+        struct Rect { public int Left, Top, Right, Bottom; }
+
+        readonly List<PrivacyScreen> screens, corners;
+        readonly Func<Form> password;
+        readonly Timer timer = new Timer { Interval = 200 };
+        readonly WinEvent onShow;
+        readonly IntPtr hook;
+        bool busy, disposed;
+
+        internal CoverOrder(List<PrivacyScreen> screens, List<PrivacyScreen> corners, Func<Form> password)
+        {
+            this.screens = screens;
+            this.corners = corners;
+            this.password = password;
+            // EVENT_OBJECT_SHOW, WINEVENT_OUTOFCONTEXT: delivered on our UI thread.
+            // The timer also handles existing windows moving up and unavailable hooks.
+            onShow = delegate(IntPtr h, uint type, IntPtr hwnd, int obj, int child, uint thread, uint time)
+            {
+                if (obj == 0 && child == 0 && hwnd != IntPtr.Zero) Repair();
+            };
+            hook = SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, onShow, 0, 0, 0);
+            timer.Tick += delegate { Repair(); };
+            timer.Start();
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            timer.Dispose();
+            if (hook != IntPtr.Zero) UnhookWinEvent(hook);
+            GC.KeepAlive(onShow);
+        }
+
+        static bool Shown(Form f)
+        {
+            return f != null && !f.IsDisposed && f.IsHandleCreated && f.Visible;
+        }
+
+        static void Raise(Form f)
+        {
+            // HWND_TOPMOST, NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+            if (Shown(f)) SetWindowPos(f.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x213);
+        }
+
+        internal bool Repair()
+        {
+            if (disposed || busy || screens.Count == 0) return false;
+            busy = true;
+            try
+            {
+                bool displaced = false;
+                var pending = new Dictionary<IntPtr, Rectangle>();
+                foreach (var f in screens)
+                {
+                    if (f.IsDisposed || !f.IsHandleCreated) return false;
+                    if (!IsWindowVisible(f.Handle) || IsIconic(f.Handle))
+                    {
+                        ShowWindow(f.Handle, 4); // SW_SHOWNOACTIVATE
+                        displaced = true;
+                    }
+                    pending.Add(f.Handle, f.Bounds);
+                }
+                var buttons = new HashSet<IntPtr>();
+                foreach (var c in corners) if (Shown(c)) buttons.Add(c.Handle);
+                Form prompt = password();
+                bool needPrompt = Shown(prompt);
+                EnumWindows(delegate(IntPtr h, IntPtr data)
+                {
+                    if (needPrompt && h == prompt.Handle) { needPrompt = false; return true; }
+                    if (buttons.Remove(h)) { displaced |= needPrompt; return !displaced; }
+                    if (pending.Remove(h))
+                    {
+                        displaced |= needPrompt || buttons.Count != 0;
+                        return !displaced && pending.Count != 0;
+                    }
+                    Rect r;
+                    int cloaked;
+                    if (!IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h, out r) ||
+                        r.Right <= r.Left || r.Bottom <= r.Top ||
+                        (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0)) return true;
+                    var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                    foreach (var area in pending.Values)
+                        if (area.IntersectsWith(rect)) { displaced = true; return false; }
+                    return true;
+                }, IntPtr.Zero);
+                if (!displaced) return false;
+                foreach (var f in screens) Raise(f);
+                foreach (var c in corners) Raise(c);
+                Raise(prompt);
+                return true;
+            }
+            finally { busy = false; }
         }
     }
 }

@@ -145,6 +145,7 @@ namespace UUPrivacy
         List<PrivacyScreen> screens = new List<PrivacyScreen>();
         List<PrivacyScreen> corners = new List<PrivacyScreen>();
         PasswordWindow password;
+        CoverOrder coverOrder;
         PhoneConfirmation phone;
         readonly Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         bool streaming;
@@ -410,15 +411,18 @@ namespace UUPrivacy
             }
             catch { foreach (var f in fresh.Concat(buttons)) f.Dispose(); throw; }
             if (password != null) password.Close();
+            if (coverOrder != null) coverOrder.Dispose();
             foreach (var old in screens) old.Dispose();
             foreach (var old in corners) old.Dispose();
             screens = fresh;
             corners = buttons;
             geometry = Geometry(displays);
+            coverOrder = new CoverOrder(screens, corners, delegate { return password; });
             if (!streaming && screens.Count > 0) screens[0].Activate();
         }
         void DropWindows()
         {
+            if (coverOrder != null) { coverOrder.Dispose(); coverOrder = null; }
             if (password != null) password.Close();
             if (phone != null) phone.Close();
             foreach (var c in corners) c.Dispose();
