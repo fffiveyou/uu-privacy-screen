@@ -77,69 +77,6 @@ namespace UUPrivacy
             b.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(0, 96, 88) : Color.FromArgb(227, 244, 241);
             b.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(0, 81, 76) : Color.FromArgb(207, 232, 229);
         }
-
-        internal static void BuildPanel(Form panel, Label status, Label connection, Button toggle, Button preview,
-            Label wallpaperStatus, Button chooseWallpaper, Button followDesktop, CheckBox login, Label hint,
-            Button wakeScreen, CheckBox hidePointer)
-        {
-            panel.SuspendLayout();
-            panel.AutoScaleDimensions = new SizeF(96, 96);
-            panel.AutoScaleMode = AutoScaleMode.Dpi;
-            panel.Font = new Font("Microsoft YaHei UI", 10f);
-            panel.BackColor = Paper; panel.ForeColor = Ink;
-            panel.ClientSize = new Size(454, 426);
-            var banner = new Panel { BackColor = Color.FromArgb(16, 46, 65) };
-            banner.SetBounds(0, 0, 454, 124);
-            banner.Paint += delegate(object sender, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (var fill = new System.Drawing.Drawing2D.LinearGradientBrush(banner.ClientRectangle,
-                    banner.BackColor, Color.FromArgb(23, 84, 93), 15f))
-                    g.FillRectangle(fill, banner.ClientRectangle);
-                var saved = g.Save();
-                g.ScaleTransform(banner.Width / 454f, banner.Height / 124f);
-                using (var lines = new Pen(Color.FromArgb(42, 129, 235, 211), 1))
-                using (var border = new Pen(Color.FromArgb(146, 235, 212), 2.6f))
-                using (var glass = new SolidBrush(Color.FromArgb(36, 100, 233, 206)))
-                {
-                    for (int r = 43; r <= 105; r += 15) g.DrawEllipse(lines, 380-r, 62-r, 2*r, 2*r);
-                    var shape = new Point[] {new Point(380,30),new Point(407,41),new Point(404,70),
-                        new Point(396,82),new Point(380,94),new Point(364,82),new Point(356,70),new Point(353,41)};
-                    g.FillPolygon(glass, shape); g.DrawPolygon(border, shape);
-                    g.DrawArc(border, 374, 48, 12, 16, 180, 180);
-                    g.FillRectangle(border.Brush, 370, 56, 20, 15);
-                }
-                g.Restore(saved);
-            };
-            var brand = new Label { Text = "UU   /   远程防窥", ForeColor = Color.FromArgb(154, 236, 216),
-                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
-            brand.SetBounds(23, 16, 268, 22);
-            status.SetBounds(20, 39, 292, 43);
-            status.ForeColor = Color.White; status.Font = new Font("Microsoft YaHei UI", 18f, FontStyle.Bold);
-            connection.SetBounds(23, 85, 310, 26); connection.ForeColor = Color.FromArgb(211, 229, 237);
-            brand.BackColor = status.BackColor = connection.BackColor = Color.Transparent;
-            banner.Controls.AddRange(new Control[] {brand, status, connection});
-            toggle.SetBounds(24, 145, 154, 44);
-            preview.SetBounds(188, 145, 116, 44); preview.Text = "预览 15 秒";
-            wakeScreen.SetBounds(314, 145, 116, 44); wakeScreen.Text = "串流唤醒";
-            wakeScreen.AccessibleDescription = "在本机实体屏显示密码框，仍需输入防窥密码。";
-            wallpaperStatus.SetBounds(22, 212, 410, 26);
-            wallpaperStatus.AutoEllipsis = true; wallpaperStatus.UseMnemonic = false;
-            chooseWallpaper.SetBounds(24, 243, 197, 36); chooseWallpaper.Text = "选择锁屏壁纸…";
-            followDesktop.SetBounds(233, 243, 197, 36); followDesktop.Text = "跟随桌面壁纸";
-            login.SetBounds(24, 294, 228, 30); login.Text = "登录 Windows 后在托盘运行";
-            hidePointer.SetBounds(255, 294, 175, 30); hidePointer.Text = "串流时隐藏鼠标";
-            hidePointer.AccessibleDescription = "如果手机上的光标也消失，请取消勾选。";
-            hint.SetBounds(24, 340, 406, 67);
-            hint.Padding = new Padding(12, 10, 8, 6);
-            hint.BackColor = Color.FromArgb(226, 238, 241); hint.ForeColor = Slate;
-            hint.Font = new Font("Microsoft YaHei UI", 9f);
-            Style(toggle, true); Style(preview, false); Style(wakeScreen, false);
-            Style(chooseWallpaper, false); Style(followDesktop, false);
-            panel.Controls.AddRange(new Control[] {banner, toggle, preview, wakeScreen, chooseWallpaper, followDesktop,
-                wallpaperStatus, login, hidePointer, hint});
-            panel.ResumeLayout(true);
-        }
     }
 
     sealed class TrayApp : ApplicationContext
@@ -147,17 +84,10 @@ namespace UUPrivacy
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "UUPrivacyReminder";
         const string PreferencesKey = @"Software\UUPrivacy";
-        readonly Form panel = new Form();
-        readonly Label status = new Label(), hint = new Label(), connection = new Label();
-        readonly Button toggle = new Button();
-        readonly Button preview = new Button(), wakeScreen = new Button();
-        readonly CheckBox hidePointer = new CheckBox { Checked = true };
+        readonly Dashboard panel = new Dashboard();
         readonly StreamCursor streamCursor = StreamCursor.ForWorker();
         bool localCursorHidden, cursorUnavailable, dropping;
-        readonly Button chooseWallpaper = new Button(), followDesktop = new Button();
-        readonly Label wallpaperStatus = new Label();
         string wallpaperPath;
-        readonly CheckBox login = new CheckBox();
         NotifyIcon tray;
         readonly Recovery recovery = new Recovery();
         internal string ExitReason = "unexpected";
@@ -188,12 +118,8 @@ namespace UUPrivacy
         {
             wake = command;
             previewOnly = startupPreview = timedPreview;
-            panel.Text = "UU 远程防窥"; panel.Icon = appIcon;
-            Surface.BuildPanel(panel, status, connection, toggle, preview, wallpaperStatus,
-                chooseWallpaper, followDesktop, login, hint, wakeScreen, hidePointer);
+            panel.Icon = appIcon;
             panel.StartPosition = FormStartPosition.CenterScreen;
-            panel.FormBorderStyle = FormBorderStyle.FixedDialog;
-            panel.MaximizeBox = false;
             panel.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (e.CloseReason == CloseReason.WindowsShutDown) ExitReason = "session_end";
                 if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; panel.Hide(); }
@@ -203,37 +129,36 @@ namespace UUPrivacy
                 using (var key = Registry.CurrentUser.OpenSubKey(PreferencesKey))
                 {
                     wallpaperPath = key == null ? null : key.GetValue("WallpaperPath") as string;
-                    if (key != null) hidePointer.Checked = !Object.Equals(key.GetValue("HideStreamCursor"), 0);
+                    if (key != null) panel.HidePointer.Checked = !Object.Equals(key.GetValue("HideStreamCursor"), 0);
                 }
             }
             catch { wallpaperPath = null; }
             var handle = panel.Handle;
-            toggle.Click += delegate { if (Covered) RequestExit(); else Switch(true, false); };
-            preview.Click += delegate { Switch(true, true); };
-            BindWakeClick(wakeScreen, RequestPassword);
-            hidePointer.Click += delegate {
+            panel.Toggle.Click += delegate { if (Covered) RequestExit(); else Switch(true, false); };
+            panel.Preview.Click += delegate { Switch(true, true); };
+            panel.HidePointer.Click += delegate {
                 try
                 {
                     using (var key = Registry.CurrentUser.CreateSubKey(PreferencesKey))
-                        key.SetValue("HideStreamCursor", hidePointer.Checked ? 1 : 0, RegistryValueKind.DWord);
+                        key.SetValue("HideStreamCursor", panel.HidePointer.Checked ? 1 : 0, RegistryValueKind.DWord);
                 }
                 catch (Exception) { Error("本次选择仅对当前运行生效，无法保存设置。"); }
                 SyncPointer();
                 RefreshPanel();
             };
-            chooseWallpaper.Click += delegate { ChooseWallpaper(); };
-            followDesktop.Click += delegate { SaveWallpaper(null); };
-            login.Checked = LoginEnabled();
-            login.Click += delegate {
+            panel.Choose.Click += delegate { ChooseWallpaper(); };
+            panel.Follow.Click += delegate { SaveWallpaper(null); };
+            panel.Login.Checked = LoginEnabled();
+            panel.Login.Click += delegate {
                 try
                 {
                     using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
                     {
-                        if (login.Checked) key.SetValue(RunName, StartupCommand());
+                        if (panel.Login.Checked) key.SetValue(RunName, StartupCommand());
                         else key.DeleteValue(RunName, false);
                     }
                 }
-                catch (Exception ex) { login.Checked = LoginEnabled(); Error(ex.Message); }
+                catch (Exception ex) { panel.Login.Checked = LoginEnabled(); Error(ex.Message); }
             };
             menu.Items.Add("打开控制面板", null, delegate { ShowPanel(); });
             var unlockItem = menu.Items.Add("本机密码解锁…", null, delegate { RequestPassword(); });
@@ -318,17 +243,6 @@ namespace UUPrivacy
             }
             return PrivacyScreen.LoadWallpaper();
         }
-        internal static void BindWakeClick(Button button, Action request)
-        {
-            // Never turn ordinary remote typing on a focused button into a wake request.
-            button.MouseClick += delegate(object sender, MouseEventArgs e) {
-                if (button.Enabled && e.Button == MouseButtons.Left) request();
-            };
-        }
-        internal static bool CanWake(bool covered, bool connected, bool entering, bool confirming)
-        {
-            return covered && connected && !entering && !confirming;
-        }
         internal static bool LocalKeys(Link link, bool remote)
         {
             return !remote && link == Link.Offline;
@@ -351,30 +265,25 @@ namespace UUPrivacy
             bool masked = HidePointer(Covered, dropping, quitting);
             bool local = masked && !streaming;
             if (localCursorHidden && !local) { Cursor.Show(); localCursorHidden = false; }
-            cursorUnavailable = !streamCursor.SetHidden(masked && streaming && hidePointer.Checked);
+            cursorUnavailable = !streamCursor.SetHidden(masked && streaming && panel.HidePointer.Checked);
             if (local && !localCursorHidden) { Cursor.Hide(); localCursorHidden = true; }
         }
 
         void RefreshPanel()
         {
             bool previewing = Covered && previewUntil > 0;
-            status.Text = previewing ? "防窥预览  " + Reminder.Remaining(previewUntil, elapsed.ElapsedMilliseconds) + " 秒"
-                : Covered ? "防窥已开启" : "防窥已关闭";
-            connection.Text = lastState;
-            toggle.Text = previewing ? "结束预览" : Covered ? "退出防窥模式" : "开启防窥";
-            preview.Enabled = !Covered;
-            wakeScreen.Enabled = CanWake(Covered, streaming, password != null, phone != null);
-            chooseWallpaper.Enabled = !Covered;
-            followDesktop.Enabled = !Covered && !String.IsNullOrEmpty(wallpaperPath);
-            wallpaperStatus.Text = String.IsNullOrEmpty(wallpaperPath) ? "壁纸　跟随桌面壁纸" :
-                "壁纸　" + Path.GetFileName(wallpaperPath);
-            hint.Text = cursorUnavailable ? "系统光标切换未成功，请取消勾选后重试。\r\n手机可点「退出防窥模式」。"
-                : password != null ? "请等实体屏出现输入框后再输入密码。\r\n按 Esc 或闲置 15 秒返回防窥画面。"
-                : Covered && streaming ? "点「串流唤醒」在电脑上输入密码。\r\n手机端可点「退出防窥模式」完成确认。"
-                : Covered && lastLink == Link.Unknown ? "连接状态待确认，键盘唤醒已暂停。\r\n请使用右下角小锁或托盘的「本机密码解锁」。"
-                : Covered ? "按空格或回车，看到输入框后再输入密码。\r\n按 Esc 或闲置 15 秒返回防窥画面。"
-                : "远程约 3 分钟后提醒一次。\r\n连接手机并开启防窥后，可用「串流唤醒」。";
+            long? remaining = previewing ? (long?)Reminder.Remaining(previewUntil, elapsed.ElapsedMilliseconds) : null;
+            string tip = cursorUnavailable ? "光标切换失败，请关闭隐藏鼠标指针后重试。"
+                : password != null ? "看到实体屏上的密码框后再输入。按 Esc 或闲置 15 秒返回。"
+                : phone != null ? "请在控制端确认是否退出防窥。"
+                : Covered && streaming ? "本机解锁请点右下角小锁，或在托盘选择「本机密码解锁」。"
+                : Covered && lastLink == Link.Unknown ? "键盘唤醒已暂停。请点右下角小锁或托盘里的「本机密码解锁」。"
+                : Covered ? "按空格或回车，看到密码框再输入。按 Esc 或闲置 15 秒返回。"
+                : "远程连接约 3 分钟后，会提醒你开启防窥。";
+            panel.Present(lastState, streaming, Covered, remaining,
+                Path.GetFileName(wallpaperPath), tip);
         }
+
         void RequestPassword()
         {
             if (!Covered || dropping || quitting || phone != null) return;
@@ -586,8 +495,8 @@ namespace UUPrivacy
             if (quitting || panel.IsDisposed) return;
             nextProbe = elapsed.ElapsedMilliseconds + 4000;
             UpdateInputMode(state);
-            lastState = state == Link.Streaming ? "检测到 UU 被控串流" :
-                state == Link.Offline ? "当前未检测到串流" : "连接状态待确认";
+            lastState = state == Link.Streaming ? "UU 远程已连接" :
+                state == Link.Offline ? "未检测到远程连接" : "连接状态待确认";
             bool ask = reminder.Update(state, elapsed.ElapsedMilliseconds / 1000, Covered && previewUntil == 0);
             if (!ask || Covered || configuringPassword) ClosePrompt();
             else if (prompt == null) ShowPrompt();

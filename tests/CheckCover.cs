@@ -1,6 +1,6 @@
 // Compile with the production sources, /main:UUPrivacy.CoverCheck, x64.
 // From the project root in Windows PowerShell:
-// & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /codepage:65001 /platform:x64 /target:exe /define:CANDIDATE /main:UUPrivacy.CoverCheck "/out:$env:TEMP\CheckCover.exe" tests\CheckCover.cs PrivacyScreen.cs Program.cs Unlock.cs Recovery.cs SessionMonitor.cs
+// & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /codepage:65001 /platform:x64 /target:exe /define:CANDIDATE /main:UUPrivacy.CoverCheck "/out:$env:TEMP\CheckCover.exe" tests\CheckCover.cs PrivacyScreen.cs Program.cs Dashboard.cs Unlock.cs Recovery.cs SessionMonitor.cs
 // & "$env:TEMP\CheckCover.exe"
 // Uses a temporary non-interactive desktop. Never switch to it.
 using System;
@@ -193,11 +193,13 @@ namespace UUPrivacy
                 Check(!cover.HandleWakeKey(Keys.Space, false, false) &&
                       !cover.HandleWakeKey(Keys.Enter, true, false) &&
                       !cover.HandleWakeKey(Keys.Enter, false, false), "remote keys not handled");
+                RaiseEvent(corner, "OnMouseDown", click);
+                Check(wakes == 3, "corner lock during remote control");
                 cover.AllowRemoteInput(false);
                 cover.HandleWakeKey(Keys.Space, false, false);
-                Check(wakes == 2, "no late local wake after remote transition");
+                Check(wakes == 3, "no late local wake after remote transition");
                 RaiseEvent(corner, "OnMouseDown", click);
-                Check(wakes == 3, "explicit unknown-state fallback");
+                Check(wakes == 4, "explicit unknown-state fallback");
             }
             foreach (Link link in Enum.GetValues(typeof(Link)))
             {
@@ -206,8 +208,6 @@ namespace UUPrivacy
             }
             for (int i = 0; i < 8; ++i)
                 Check(TrayApp.HidePointer((i&1)!=0,(i&2)!=0,(i&4)!=0) == (i == 1), "cursor lifetime");
-            for (int i = 0; i < 16; ++i)
-                Check(TrayApp.CanWake((i&1)!=0,(i&2)!=0,(i&4)!=0,(i&8)!=0) == (i==3), "wake conditions");
             int attempts = 0;
             Check(StreamCursor.RetryRestore(delegate { return ++attempts == 2; }) && attempts == 2, "restore retry");
             attempts = 0;
@@ -277,42 +277,104 @@ namespace UUPrivacy
             Console.WriteLine("PASS: 15 second idle, activity reset and Esc");
         }
 
+        static void CheckLayout(Dashboard panel)
+        {
+            foreach (Control a in panel.Controls)
+            {
+                if (!a.Visible) continue;
+                Check(panel.ClientRectangle.Contains(a.Bounds), "inside panel: " + a.Text);
+                foreach (Control b in panel.Controls)
+                    if (b.Visible && a != b) Check(!a.Bounds.IntersectsWith(b.Bounds), "overlap: " + a.Text + " / " + b.Text);
+            }
+        }
+
+        static void Snapshot(Dashboard panel, string name)
+        {
+            Pump(50);
+            CheckLayout(panel);
+            using (var image = new Bitmap(panel.Width, panel.Height))
+            {
+                panel.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                image.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name),
+                    System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        static void CheckActions(Dashboard panel, bool covered, string action)
+        {
+            // Also inspect hidden controls. No other action should remain in the panel.
+            foreach (Control c in panel.Controls)
+                if (c is Button)
+                    Check(c == panel.Toggle || c == panel.Preview || c == panel.Choose || c == panel.Follow,
+                        "unexpected panel button: " + c.Text);
+            Check(panel.Toggle.Visible && panel.Toggle.Text == action, "primary action");
+            Check(panel.Preview.Visible == !covered && panel.Preview.Enabled == !covered, "preview availability");
+            Check(panel.Preview.Right == panel.ClientSize.Width - panel.Toggle.Left, "matching left/right margins");
+            Check(covered ? panel.Toggle.Right == panel.Preview.Right : panel.Toggle.Right < panel.Preview.Left,
+                "primary action width, form=" + panel.ClientSize.Width + " action=" + panel.Toggle.Right + " preview=" + panel.Preview.Right);
+            CheckLayout(panel);
+        }
+
         static void RenderPanel()
         {
-            using (var panel = new Form())
+            using (var panel = new Dashboard { FormBorderStyle = FormBorderStyle.None })
             {
-                var toggle = new Button { Text = "退出防窥模式" };
-                var preview = new Button { Enabled = false };
-                var wake = new Button();
-                var hidePointer = new CheckBox { Checked = true };
-                var status = new Label { Text = "防窥已开启" };
-                var connection = new Label { Text = "检测到 UU 被控串流" };
-                var wallpaper = new Label { Text = "壁纸　跟随桌面壁纸" };
-                var hint = new Label { Text = "点「串流唤醒」在电脑上输入密码。\r\n手机端可点「退出防窥模式」完成确认。" };
-                panel.FormBorderStyle = FormBorderStyle.None;
-                Surface.BuildPanel(panel, status, connection, toggle, preview, wallpaper,
-                    new Button { Enabled = false }, new Button { Enabled = false },
-                    new CheckBox { Checked = true }, hint, wake, hidePointer);
-                int wakes = 0;
-                TrayApp.BindWakeClick(wake, delegate { wakes++; });
+                panel.Login.Checked = true;
+                panel.Present("未检测到远程连接", false, false, null, null, "远程连接约 3 分钟后，会提醒你开启防窥。");
                 panel.Show(); Pump(60);
-                wake.PerformClick();
-                RaiseEvent(wake, "OnMouseClick", new MouseEventArgs(MouseButtons.Right, 1, 5, 5, 0));
-                Check(wakes == 0, "no keyboard or secondary activation of wake button");
-                RaiseEvent(wake, "OnMouseClick", new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0));
-                wake.Enabled = false;
-                RaiseEvent(wake, "OnMouseClick", new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0));
-                Check(wakes == 1, "only enabled primary click wakes");
-                wake.Enabled = true;
-                Console.WriteLine("PASS: panel button primary click only");
-                Check(wake.Text == "串流唤醒" && !wake.Bounds.IntersectsWith(preview.Bounds) &&
-                    wake.Right <= panel.ClientSize.Width && !toggle.Bounds.IntersectsWith(preview.Bounds), "panel layout");
-                using (var bitmap = new Bitmap(panel.Width, panel.Height))
-                {
-                    panel.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
-                    bitmap.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "panel.png"),
-                        System.Drawing.Imaging.ImageFormat.Png);
-                }
+                CheckActions(panel, false, "开启防窥");
+                Check(panel.Choose.Enabled && !panel.Follow.Visible, "idle wallpaper controls");
+                Snapshot(panel, "panel.png");
+                // After the first click, the expanded toggle occupies the preview button's position.
+                int actions = 0;
+                panel.Toggle.Click += delegate { actions++; };
+                panel.Preview.Click += delegate {
+                    panel.Present("UU 远程已连接", true, true, 15, null, "串流预览");
+                };
+                var spot = new Point(panel.Preview.Left + panel.Preview.Width / 2,
+                    panel.Preview.Top + panel.Preview.Height / 2);
+                panel.Preview.PerformClick();
+                var secondClick = panel.GetChildAtPoint(spot) as Button;
+                Check(secondClick == panel.Toggle, "second click lands on expanded button");
+                secondClick.PerformClick();
+                Check(actions == 0, "double click must not immediately end preview");
+                Pump(SystemInformation.DoubleClickTime + 40);
+                panel.Present("UU 远程已连接", true, true, 14, null, "串流预览");
+                panel.Toggle.PerformClick();
+                Check(actions == 1, "manual end preview after double click interval");
+                panel.Present("UU 远程已连接", true, false, null, null, "已连接");
+                panel.Toggle.PerformClick();
+                Check(actions == 2, "primary action available after preview");
+                Console.WriteLine("PASS: preview double click, countdown and deliberate exit");
+                panel.Present("UU 远程已连接", true, false, null, null, "远程连接约 3 分钟后，会提醒你开启防窥。");
+                CheckActions(panel, false, "开启防窥");
+                panel.Present("UU 远程已连接", true, true, null, null,
+                    "本机解锁请点右下角小锁，或在托盘选择「本机密码解锁」。");
+                CheckActions(panel, true, "退出防窥模式");
+                Check(!panel.Choose.Enabled, "wallpaper disabled during cover");
+                Snapshot(panel, "panel-active.png");
+                panel.Present("UU 远程已连接", true, true, null, null, "请在控制端确认是否退出防窥。");
+                CheckActions(panel, true, "退出防窥模式");
+                panel.Present("连接状态待确认", false, true, null, null, "键盘唤醒已暂停。");
+                CheckActions(panel, true, "退出防窥模式");
+                panel.Present("未检测到远程连接", false, true, 15, null, "按空格或回车，看到密码框再输入。");
+                CheckActions(panel, true, "结束预览");
+                RaiseEvent(panel.Login, "OnClick", EventArgs.Empty);
+                Check(!panel.Login.Checked, "switch row toggles");
+                RaiseEvent(panel.HidePointer, "OnClick", EventArgs.Empty);
+                Check(!panel.HidePointer.Checked, "cursor option toggles");
+                panel.Present("连接状态待确认", false, false, null,
+                    "很长很长的壁纸文件名 & 城市山景和远方的云雾.png", "远程连接约 3 分钟后，会提醒你开启防窥。");
+                Check(panel.Follow.Visible && panel.Follow.Enabled && panel.Choose.Enabled, "restore wallpaper controls");
+                CheckActions(panel, false, "开启防窥");
+                panel.Scale(new SizeF(1.25f, 1.25f));
+                CheckActions(panel, false, "开启防窥");
+                panel.Present("UU 远程已连接", true, true, 15, "example.jpg", "串流预览");
+                Check(!panel.Follow.Enabled, "wallpaper disabled during preview");
+                CheckActions(panel, true, "结束预览");
+                panel.Scale(new SizeF(1.2f, 1.2f));
+                CheckActions(panel, true, "结束预览");
+                Console.WriteLine("PASS: dashboard actions, wallpaper, settings and scaling");
             }
         }
 
