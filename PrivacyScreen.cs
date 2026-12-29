@@ -29,7 +29,57 @@ namespace UUPrivacy
         Image signInBackdrop;
         readonly Action askPassword;
         readonly bool corner;
-        bool passThrough, disposingCover, hovered;
+        bool passThrough, disposingCover, hovered, keyboardEnabled;
+        Keys pendingWake;
+        internal void EnableKeyboardWake(bool enable)
+        {
+            if (keyboardEnabled == enable) return;
+            keyboardEnabled = enable;
+            pendingWake = Keys.None;
+            Invalidate();
+        }
+
+        // Only handle the cover's own messages. Never register a global hotkey
+        // or consume keys intended for the user's remote desktop.
+        internal bool HandleWakeKey(Keys key, bool down, bool repeat)
+        {
+            if (corner || passThrough || !keyboardEnabled) return false;
+            if (key != Keys.Space && key != Keys.Enter)
+            {
+                pendingWake = Keys.None;
+                return false;
+            }
+            if (down)
+            {
+                if (!repeat) pendingWake = pendingWake == Keys.None ? key : Keys.None;
+            }
+            else
+            {
+                bool wake = pendingWake == key;
+                pendingWake = Keys.None;
+                if (wake) askPassword();
+            }
+            return true;
+        }
+        public override bool PreProcessMessage(ref Message m)
+        {
+            // Consume the initial press and repeats before TranslateMessage.
+            if ((m.Msg == 0x100 || m.Msg == 0x104) &&
+                HandleWakeKey((Keys)m.WParam.ToInt32() | ModifierKeys, true,
+                              (m.LParam.ToInt64() & 0x40000000) != 0)) return true;
+            return base.PreProcessMessage(ref m);
+        }
+        protected override void WndProc(ref Message m)
+        {
+            if ((m.Msg == 0x101 || m.Msg == 0x105) &&
+                HandleWakeKey((Keys)m.WParam.ToInt32() | ModifierKeys, false, false)) return;
+            base.WndProc(ref m);
+        }
+        protected override void OnDeactivate(EventArgs e)
+        {
+            pendingWake = Keys.None;
+            base.OnDeactivate(e);
+        }
         public PrivacyScreen(Rectangle bounds, Image background, Action unlock, bool cornerOnly)
         {
             wallpaper = background;
@@ -67,6 +117,7 @@ namespace UUPrivacy
         internal void AllowRemoteInput(bool allow)
         {
             if (passThrough == allow) return;
+            pendingWake = Keys.None;
             passThrough = allow;
             if (!IsHandleCreated) return;
             long style = GetStyle(Handle, -20).ToInt64();
@@ -86,13 +137,13 @@ namespace UUPrivacy
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (!passThrough && e.Button == MouseButtons.Left) askPassword();
+            if (corner && e.Button == MouseButtons.Left) askPassword();
         }
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
             if (!disposingCover && e.CloseReason == CloseReason.UserClosing)
-            { e.Cancel = true; askPassword(); }
+            e.Cancel = true;
         }
         protected override void Dispose(bool disposing)
         {

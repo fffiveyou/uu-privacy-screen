@@ -175,6 +175,7 @@ namespace UUPrivacy
         PhoneConfirmation phone;
         readonly Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         bool streaming;
+        Link lastLink = Link.Unknown;
         int missingStream;
         Image wallpaper;
         Form prompt;
@@ -235,6 +236,8 @@ namespace UUPrivacy
                 catch (Exception ex) { login.Checked = LoginEnabled(); Error(ex.Message); }
             };
             menu.Items.Add("打开控制面板", null, delegate { ShowPanel(); });
+            var unlockItem = menu.Items.Add("本机密码解锁…", null, delegate { RequestPassword(); });
+            menu.Opening += delegate { unlockItem.Enabled = Covered && phone == null && !dropping; };
             var action = menu.Items.Add("开启防窥", null, delegate { if (Covered) ShowPanel(); else Switch(true, false); });
             menu.Opening += delegate { action.Text = Covered ? "打开解锁面板" : "开启防窥"; };
             menu.Items.Add("退出应用", null, delegate { if (Covered) RequestPassword(); else { ExitReason = "user_exit"; ExitThread(); } });
@@ -326,9 +329,26 @@ namespace UUPrivacy
         {
             return covered && connected && !entering && !confirming;
         }
+        internal static bool LocalKeys(Link link, bool remote)
+        {
+            return !remote && link == Link.Offline;
+        }
+        // Recheck at key release: a UU session may have started between polls.
+        void RequestFromCover()
+        {
+            if (!Covered || dropping || quitting || password != null || phone != null ||
+                !LocalKeys(lastLink, streaming)) return;
+            var current = probe.Read();
+            if (current != Link.Offline) { UpdateInputMode(current); return; }
+            if (screens.Any(s => s.ContainsFocus)) RequestPassword();
+        }
+        internal static bool HidePointer(bool covered, bool dropping, bool quitting)
+        {
+            return covered && !dropping && !quitting;
+        }
         void SyncPointer()
         {
-            bool masked = Covered && !dropping && !quitting && password == null && phone == null;
+            bool masked = HidePointer(Covered, dropping, quitting);
             bool local = masked && !streaming;
             if (localCursorHidden && !local) { Cursor.Show(); localCursorHidden = false; }
             cursorUnavailable = !streamCursor.SetHidden(masked && streaming && hidePointer.Checked);
@@ -349,16 +369,18 @@ namespace UUPrivacy
             wallpaperStatus.Text = String.IsNullOrEmpty(wallpaperPath) ? "壁纸　跟随桌面壁纸" :
                 "壁纸　" + Path.GetFileName(wallpaperPath);
             hint.Text = cursorUnavailable ? "系统光标切换未成功，请取消勾选后重试。\r\n手机可点「退出防窥模式」。"
-                : password != null ? "本机密码框已打开。请在电脑上输入防窥密码。\r\n按 Esc 或闲置 15 秒返回防窥画面。"
+                : password != null ? "请等实体屏出现输入框后再输入密码。\r\n按 Esc 或闲置 15 秒返回防窥画面。"
                 : Covered && streaming ? "点「串流唤醒」在电脑上输入密码。\r\n手机端可点「退出防窥模式」完成确认。"
-                : Covered ? "点击防窥画面，输入密码即可解锁。\r\n按 Esc 或闲置 15 秒返回防窥画面。"
+                : Covered && lastLink == Link.Unknown ? "连接状态待确认，键盘唤醒已暂停。\r\n请使用右下角小锁或托盘的「本机密码解锁」。"
+                : Covered ? "按空格或回车，看到输入框后再输入密码。\r\n按 Esc 或闲置 15 秒返回防窥画面。"
                 : "远程约 3 分钟后提醒一次。\r\n连接手机并开启防窥后，可用「串流唤醒」。";
         }
         void RequestPassword()
         {
             if (!Covered || dropping || quitting || phone != null) return;
             if (password != null) { password.Activate(); return; }
-            var screen = screens.FirstOrDefault(s => s.Bounds.Contains(Cursor.Position)) ?? screens[0];
+            var screen = screens.FirstOrDefault(s => s.ContainsFocus) ??
+                screens.FirstOrDefault(s => s.Bounds.Contains(Cursor.Position)) ?? screens[0];
             var background = screen.CreateSignInBackdrop();
             var f = new PasswordWindow(appIcon, background, screen.Bounds, delegate { Switch(false, false); });
             try { PrivacyScreen.Exclude(f.Handle); }
@@ -375,7 +397,7 @@ namespace UUPrivacy
                     if (!streaming && !screen.IsDisposed) screen.Activate();
                 }
             };
-            f.Show(); f.Activate();
+            f.Show();
         }
         void RequestExit()
         {
@@ -426,7 +448,8 @@ namespace UUPrivacy
                         throw new InvalidOperationException("防窥窗口需要 Windows 10 2004 或更新版本。");
                 }
                 wallpaper = LoadSelectedWallpaper();
-                streaming = probe.Read() == Link.Streaming; missingStream = 0;
+                lastLink = probe.Read();
+                streaming = lastLink == Link.Streaming; missingStream = 0;
                 if (!timed && streaming) PreparePhonePanel();
                 Rebuild();
                 previewUntil = timed ? elapsed.ElapsedMilliseconds + 15000 : 0;
@@ -454,12 +477,20 @@ namespace UUPrivacy
             if (state == Link.Streaming) missingStream = 0;
             else if (missingStream < 2) missingStream++;
             bool allow = state == Link.Streaming || (streaming && missingStream < 2);
-            if (allow == streaming) return;
+            if (allow == streaming && lastLink == state) return;
+            bool changed = allow != streaming;
+            lastLink = state;
             streaming = allow;
             if (!Covered) return;
             if (password != null) password.Close();
-            foreach (var s in screens) s.AllowRemoteInput(allow);
-            foreach (var c in corners) c.Visible = allow;
+            foreach (var s in screens)
+            {
+                s.AllowRemoteInput(allow);
+                s.EnableKeyboardWake(LocalKeys(state, allow));
+            }
+            // Keep an explicit local fallback until UU input separation is proven.
+            foreach (var c in corners) c.Visible = allow || state == Link.Unknown;
+            if (!changed) return;
             SyncPointer();
             if (allow && previewUntil == 0) PreparePhonePanel();
             if (!allow)
@@ -477,8 +508,9 @@ namespace UUPrivacy
             {
                 foreach (var d in displays)
                 {
-                    var f = new PrivacyScreen(d.Bounds, wallpaper, RequestPassword, false);
+                    var f = new PrivacyScreen(d.Bounds, wallpaper, RequestFromCover, false);
                     f.AllowRemoteInput(streaming);
+                    f.EnableKeyboardWake(LocalKeys(lastLink, streaming));
                     fresh.Add(f); f.Prepare();
                     int size = Math.Max(30, Math.Min(48, d.Bounds.Height / 32));
                     var rect = new Rectangle(d.Bounds.Right - size - 8, d.Bounds.Bottom - size - 8, size, size);
@@ -486,7 +518,7 @@ namespace UUPrivacy
                     buttons.Add(c); c.Prepare();
                 }
                 foreach (var f in fresh) f.Show();
-                foreach (var c in buttons) c.Visible = streaming;
+                foreach (var c in buttons) c.Visible = streaming || lastLink == Link.Unknown;
             }
             catch { foreach (var f in fresh.Concat(buttons)) f.Dispose(); throw; }
             dropping = true;

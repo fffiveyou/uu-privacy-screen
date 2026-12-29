@@ -109,6 +109,44 @@ namespace UUPrivacy
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (clock.ElapsedMilliseconds < ms) { Application.DoEvents(); Thread.Sleep(8); }
         }
+        [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+        static extern bool PostToTestWindow(IntPtr window, int message, IntPtr key, IntPtr flags);
+        static void CheckWindowMessages()
+        {
+            int requests = 0;
+            var rect = new Rectangle(0, 0, 820, 640);
+            PasswordWindow prompt = null;
+            using (var cover = new PrivacyScreen(rect, null, delegate {
+                ++requests;
+                prompt = new PasswordWindow(SystemIcons.Application, null, rect,
+                    delegate { throw new Exception("unexpected unlock"); }, delegate { return true; });
+                prompt.Show();
+            }, false))
+            {
+                cover.EnableKeyboardWake(true);
+                cover.Show(); cover.Activate(); Pump(80);
+                foreach (Keys key in new[] { Keys.Space, Keys.Enter })
+                {
+                    int before = requests;
+                    var vk = new IntPtr((int)key);
+                    Check(PostToTestWindow(cover.Handle, 0x100, vk, new IntPtr(1)), "test down");
+                    Check(PostToTestWindow(cover.Handle, 0x100, vk, new IntPtr(0x40000001)), "test repeat");
+                    Pump(80);
+                    Check(requests == before, "no prompt on held key");
+                    Check(PostToTestWindow(cover.Handle, 0x101, vk, new IntPtr(0xC0000001L)), "test up");
+                    Pump(120);
+                    Check(requests == before + 1 && prompt != null && !prompt.IsDisposed, "wake on release");
+                    var entry = prompt.ActiveControl as TextBox;
+                    Check(entry != null && entry.Focused && entry.TextLength == 0, "wake key not typed");
+                    Check(PostToTestWindow(entry.Handle, 0x100, new IntPtr(27), new IntPtr(1)), "test Esc");
+                    Pump(80);
+                    Check(prompt.IsDisposed && !cover.IsDisposed, "Esc leaves cover alive");
+                    cover.Activate(); Pump(40);
+                }
+            }
+            Console.WriteLine("PASS: private desktop WM_KEYDOWN, repeat, WM_KEYUP, empty focused prompt, Esc");
+        }
+
         static void CheckWakeAndIdle()
         {
             int wakes = 0;
@@ -117,20 +155,57 @@ namespace UUPrivacy
             using (var cover = new PrivacyScreen(rect, null, delegate { wakes++; }, false))
             using (var corner = new PrivacyScreen(new Rectangle(10,10,36,36), null, delegate { wakes++; }, true))
             {
-                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Space));
-                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Enter));
-                RaiseEvent(cover, "OnMouseDown", new MouseEventArgs(MouseButtons.Right, 1, 8, 8, 0));
-                Check(wakes == 0, "no keyboard or secondary button activation");
+                Check(!cover.HandleWakeKey(Keys.Space, true, false), "unknown state is gated");
+                cover.EnableKeyboardWake(true);
+                RaiseEvent(cover, "OnMouseMove", click);
                 RaiseEvent(cover, "OnMouseDown", click);
-                Check(wakes == 1, "local click");
+                RaiseEvent(cover, "OnMouseDown", new MouseEventArgs(MouseButtons.Right, 1, 8, 8, 0));
+                var closing = new FormClosingEventArgs(CloseReason.UserClosing, false);
+                RaiseEvent(cover, "OnFormClosing", closing);
+                Check(closing.Cancel && wakes == 0, "no mouse or implicit close wake");
+                foreach (Keys key in new[] { Keys.Space, Keys.Enter })
+                {
+                    int before = wakes;
+                    cover.HandleWakeKey(key, false, false);
+                    cover.HandleWakeKey(key, true, true);
+                    cover.HandleWakeKey(key, false, false);
+                    cover.HandleWakeKey(key | Keys.Control, true, false);
+                    cover.HandleWakeKey(key, false, false);
+                    cover.HandleWakeKey(key, true, false);
+                    RaiseEvent(cover, "OnDeactivate", EventArgs.Empty);
+                    cover.HandleWakeKey(key, false, false);
+                    cover.HandleWakeKey(key, true, false);
+                    cover.EnableKeyboardWake(false);
+                    cover.EnableKeyboardWake(true);
+                    cover.HandleWakeKey(key, false, false);
+                    Check(wakes == before, "orphan, modifier, loss of focus and link change");
+                    Check(cover.HandleWakeKey(key, true, false), "consume initial keydown");
+                    for (int i = 0; i < 20; ++i)
+                        Check(cover.HandleWakeKey(key, true, true), "consume repeat");
+                    Check(wakes == before, "no wake before release");
+                    cover.HandleWakeKey(key, false, false);
+                    cover.HandleWakeKey(key, false, false);
+                    Check(wakes == before + 1, "wake exactly once");
+                }
+                cover.HandleWakeKey(Keys.Space, true, false);
                 cover.AllowRemoteInput(true);
                 RaiseEvent(cover, "OnMouseDown", click);
-                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Space));
-                RaiseEvent(cover, "OnKeyDown", new KeyEventArgs(Keys.Enter));
-                Check(wakes == 1, "remote typing and ordinary clicks");
+                Check(!cover.HandleWakeKey(Keys.Space, false, false) &&
+                      !cover.HandleWakeKey(Keys.Enter, true, false) &&
+                      !cover.HandleWakeKey(Keys.Enter, false, false), "remote keys not handled");
+                cover.AllowRemoteInput(false);
+                cover.HandleWakeKey(Keys.Space, false, false);
+                Check(wakes == 2, "no late local wake after remote transition");
                 RaiseEvent(corner, "OnMouseDown", click);
-                Check(wakes == 2, "explicit corner button");
+                Check(wakes == 3, "explicit unknown-state fallback");
             }
+            foreach (Link link in Enum.GetValues(typeof(Link)))
+            {
+                Check(!TrayApp.LocalKeys(link, true), "stream veto");
+                Check(TrayApp.LocalKeys(link, false) == (link == Link.Offline), "offline only");
+            }
+            for (int i = 0; i < 8; ++i)
+                Check(TrayApp.HidePointer((i&1)!=0,(i&2)!=0,(i&4)!=0) == (i == 1), "cursor lifetime");
             for (int i = 0; i < 16; ++i)
                 Check(TrayApp.CanWake((i&1)!=0,(i&2)!=0,(i&4)!=0,(i&8)!=0) == (i==3), "wake conditions");
             int attempts = 0;
@@ -154,9 +229,31 @@ namespace UUPrivacy
                 Check(cursor.SetHidden(true), "arm before dispose");
             }
             Check(calls.Count == 6 && calls[5], "restore on dispose");
-            Console.WriteLine("PASS: 16 panel states, local/remote click, cursor guard (mock system calls)");
+            Console.WriteLine("PASS: local key pairs, repeat, remote bypass, click, cursor policy (mock calls)");
             int unlocks = 0;
-            using (var form = new PasswordWindow(SystemIcons.Application, null, rect, delegate { unlocks++; }))
+            // Foreground ownership is injected only on the non-interactive desktop.
+            using (var denied = new PasswordWindow(SystemIcons.Application, null, rect,
+                delegate { unlocks++; }, delegate { return false; }))
+            {
+                denied.Show(); Pump(120);
+                Check(denied.IsDisposed && unlocks == 0, "foreground denied closes prompt");
+            }
+            using (var lost = new PasswordWindow(SystemIcons.Application, null, rect,
+                delegate { unlocks++; }, delegate { return true; }))
+            {
+                lost.Show(); Pump(120);
+                TextBox field = null;
+                foreach (Control item in lost.Controls) if (item is TextBox) field = (TextBox)item;
+                Check(field != null && field.Visible && field.Focused && !field.ReadOnly,
+                      "entry has focus before typing");
+                field.Text = "test";
+                RaiseEvent(lost, "OnDeactivate", EventArgs.Empty);
+                Check(field.TextLength == 0 && !field.Visible, "immediate clear on focus loss");
+                Pump(100);
+                Check(lost.IsDisposed && unlocks == 0, "focus loss closes without unlock");
+            }
+            Console.WriteLine("PASS: foreground denial, focus and immediate clear");
+            using (var form = new PasswordWindow(SystemIcons.Application, null, rect, delegate { unlocks++; }, delegate { return true; }))
             {
                 form.Show(); Pump(100);
                 TextBox field = null;
@@ -169,7 +266,7 @@ namespace UUPrivacy
                 Pump(1700);
                 Check(form.IsDisposed && unlocks == 0, "idle closes prompt only");
             }
-            using (var form = new PasswordWindow(SystemIcons.Application, null, rect, delegate { unlocks++; }))
+            using (var form = new PasswordWindow(SystemIcons.Application, null, rect, delegate { unlocks++; }, delegate { return true; }))
             {
                 form.Show(); Pump(100);
                 var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
@@ -224,6 +321,7 @@ namespace UUPrivacy
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             RenderPanel();
+            CheckWindowMessages();
             CheckWakeAndIdle();
             var left = new Rectangle(0, 0, 500, 300);
             var right = new Rectangle(500, 0, 500, 300);

@@ -196,7 +196,30 @@ namespace UUPrivacy
         readonly Font arrowFont = new Font("Segoe UI Symbol", 16);
         static readonly Color FieldColor = Color.FromArgb(39, 44, 50);
         Rectangle avatar, field;
-        bool checking, ready;
+        [DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+        readonly Func<IntPtr, bool> foreground;
+        bool checking, ready, accepting, cancelled;
+
+        bool OwnsInput()
+        {
+            return !cancelled && !Disposing && !IsDisposed && Visible && IsHandleCreated &&
+                foreground(Handle) && ContainsFocus;
+        }
+        void CancelInput()
+        {
+            if (cancelled || IsDisposed || Disposing) return;
+            cancelled = true;
+            accepting = false;
+            idle.Stop();
+            entry.ReadOnly = true;
+            entry.Clear();
+            entry.Visible = false;
+            submit.Visible = false;
+            Invalidate();
+            // Let the activation change finish before disposing the form.
+            if (IsHandleCreated) BeginInvoke(new Action(delegate { if (!IsDisposed && !Disposing) Close(); }));
+        }
         float scale = 1f;
 
         const int IdleTimeoutMs = 15000;
@@ -204,13 +227,15 @@ namespace UUPrivacy
 
         void RestartIdle()
         {
-            if (!ready || !Visible || Disposing || IsDisposed) return;
+            if (!accepting || !ready || !Visible || Disposing || IsDisposed) return;
             idle.Stop();
             idle.Start();
         }
 
-        internal PasswordWindow(Icon icon, Bitmap background, Rectangle display, Action onSuccess)
+        internal PasswordWindow(Icon icon, Bitmap background, Rectangle display, Action onSuccess,
+            Func<IntPtr, bool> foregroundCheck = null)
         {
+            foreground = foregroundCheck ?? (h => GetForegroundWindow() == h);
             unlock = onSuccess; Icon = icon; backdrop = background;
 
             Text = "防窥解锁"; Font = new Font("Microsoft YaHei UI", 10.5f);
@@ -241,7 +266,10 @@ namespace UUPrivacy
             forgot.LinkClicked += delegate { feedback.Text = "在手机里点击操作进入桌面"; };
 
             Controls.AddRange(new Control[] { title, entry, feedback, forgot, back, submit });
-            AcceptButton = submit; ActiveControl = entry;
+            // Never advertise an input field before foreground activation succeeds.
+            entry.Visible = submit.Visible = false;
+            entry.ReadOnly = true;
+            Deactivate += delegate { CancelInput(); };
             KeyPreview = true;
             idle.Tick += delegate { idle.Stop(); Close(); };
             KeyDown += delegate { RestartIdle(); };
@@ -252,11 +280,20 @@ namespace UUPrivacy
             ready = true; Arrange();
             Shown += async delegate {
                 if (Disposing || IsDisposed) return;
-                Arrange(); Activate(); entry.Focus(); RestartIdle();
+                Arrange(); Activate();
+                if (cancelled || !foreground(Handle)) { CancelInput(); return; }
+                entry.Visible = true;
+                if (!entry.Focus() || !entry.Focused || !OwnsInput()) { CancelInput(); return; }
+                entry.Clear();
+                entry.ReadOnly = false;
+                accepting = true;
+                submit.Visible = true;
+                AcceptButton = submit;
+                Invalidate(); RestartIdle();
                 string name = await System.Threading.Tasks.Task.Run(() => WindowsAccount.DisplayName());
                 if (!Disposing && !IsDisposed) title.Text = name;
             };
-            FormClosed += delegate { ready = false; idle.Stop(); entry.Clear(); };
+            FormClosed += delegate { accepting = ready = false; cancelled = true; idle.Stop(); entry.Clear(); };
         }
         void StyleButton(Button button, string text, string label, Color fill, Font font)
         {
@@ -326,6 +363,7 @@ namespace UUPrivacy
                 g.DrawBezier(stroke, cx - Px(37), top + Px(100), cx - Px(37), top + Px(62),
                     cx + Px(37), top + Px(62), cx + Px(37), top + Px(100));
             }
+            if (!accepting) return;
             int radius = Math.Max(2, Px(5)), d = 2 * radius;
             using (var shape = new System.Drawing.Drawing2D.GraphicsPath())
             using (var solid = new SolidBrush(FieldColor))
@@ -353,13 +391,16 @@ namespace UUPrivacy
         }
         async void Check()
         {
-            if (checking) return;
+            if (!accepting || checking) return;
+            if (!OwnsInput()) { CancelInput(); return; }
+            if (entry.TextLength == 0) { entry.Focus(); return; }
             RestartIdle();
             checking = true; submit.Enabled = false;
             string value = entry.Text; entry.Clear();
             bool ok = await System.Threading.Tasks.Task.Run(() => AppPassword.Matches(value));
             value = null;
             if (IsDisposed || Disposing) return;
+            if (!accepting || !OwnsInput()) { CancelInput(); return; }
             if (ok) { unlock(); return; }
             feedback.Text = "密码不正确，请重新输入。";
             submit.Enabled = true; checking = false; entry.Focus();
