@@ -315,10 +315,61 @@ namespace UUPrivacy
             CheckLayout(panel);
         }
 
+        static void CheckPanelSizes(Dashboard panel)
+        {
+            string file = "很长很长的壁纸文件名 & 城市山景和远方的云雾.png";
+            string help = "看到本机密码框再输入。按 Esc 或闲置 15 秒返回。";
+            var heading = (Landscape)panel.Controls[0];
+            foreach (var dpi in new[] { 96, 120, 144, 192, 96 })
+            {
+                panel.FitDpi(dpi);
+                foreach (var size in new[] { new Size(360,400), new Size(375,484), new Size(472,484),
+                    new Size(680,400), new Size(680,620) })
+                {
+                    panel.ClientSize = new Size(size.Width*dpi/96, size.Height*dpi/96);
+                    panel.Present("未检测到远程连接", false, false, null, file, help);
+                    CheckActions(panel, false, "开启防窥");
+                    bool found = false;
+                    foreach (Control c in panel.Controls)
+                    {
+                        if (c is Button || c is CheckBox) Check(c.Height >= 44*dpi/96-1, "target height");
+                        if (c.Text != help) continue;
+                        found = true;
+                        using (var g = c.CreateGraphics())
+                        using (var f = new Font("Microsoft YaHei UI", 13*panel.Density, GraphicsUnit.Pixel))
+                        using (var format = new StringFormat(StringFormat.GenericTypographic))
+                        {
+                            int count, lines;
+                            format.FormatFlags = StringFormatFlags.LineLimit;
+                            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                            g.MeasureString(help, f, c.ClientSize, format, out count, out lines);
+                            Check(count == help.Length, "full keyboard hint fits");
+                        }
+                    }
+                    Check(found, "hint control");
+                    panel.Present("UU 远程已连接", true, true, 8, file, TrayApp.RemoteUnlockHint, 2);
+                    CheckActions(panel, true, "结束预览");
+                    Check(heading.AccessibleName.Contains("剩余 8 秒"), "preview announcement");
+                    panel.Present("正在确认远程连接", false, true, null, file, help, 2, true);
+                    CheckActions(panel, true, "退出防窥模式");
+                    Check(heading.AccessibleName.Contains("遮罩恢复中") && !heading.AccessibleName.Contains("已覆盖"),
+                        "no coverage claim while rebuilding");
+                    panel.Present("UU 远程已连接", true, true, null, file, TrayApp.RemoteUnlockHint, 2);
+                    Check(heading.AccessibleName.Contains("已覆盖 2 块屏幕"), "recovered state");
+                }
+            }
+            Console.WriteLine("PASS: status announcements, 5 client sizes at 100/125/150/200 percent and back");
+        }
+
         static void RenderPanel()
         {
             using (var panel = new Dashboard { FormBorderStyle = FormBorderStyle.None })
             {
+                Check(TrayApp.ConnectionText(Link.Offline, true, false) == "正在确认远程连接", "remote grace");
+                Check(TrayApp.ConnectionText(Link.Unknown, false, false) == "连接状态待确认", "unknown link");
+                Check(TrayApp.ConnectionText(Link.Streaming, true, false) == "UU 远程已连接", "known link");
+                panel.FitDpi(96);
+                panel.ClientSize = new Size(472,484);
                 panel.Login.Checked = true;
                 panel.Present("未检测到远程连接", false, false, null, null, "远程连接约 3 分钟后，会提醒你开启防窥。");
                 panel.Show(); Pump(60);
@@ -333,13 +384,16 @@ namespace UUPrivacy
                 };
                 var spot = new Point(panel.Preview.Left + panel.Preview.Width / 2,
                     panel.Preview.Top + panel.Preview.Height / 2);
+                panel.Preview.Select();
+                Check(panel.Preview.Focused, "focus before preview");
                 panel.Preview.PerformClick();
+                Check(panel.Toggle.Focused, "focus stays on action, away from settings");
                 var secondClick = panel.GetChildAtPoint(spot) as Button;
                 Check(secondClick == panel.Toggle, "second click lands on expanded button");
                 secondClick.PerformClick();
                 Check(actions == 0, "double click must not immediately end preview");
                 Pump(SystemInformation.DoubleClickTime + 40);
-                panel.Present("UU 远程已连接", true, true, 14, null, "串流预览");
+                panel.Present("UU 远程已连接", true, true, 14, null, TrayApp.RemoteUnlockHint);
                 panel.Toggle.PerformClick();
                 Check(actions == 1, "manual end preview after double click interval");
                 panel.Present("UU 远程已连接", true, false, null, null, "已连接");
@@ -349,7 +403,7 @@ namespace UUPrivacy
                 panel.Present("UU 远程已连接", true, false, null, null, "远程连接约 3 分钟后，会提醒你开启防窥。");
                 CheckActions(panel, false, "开启防窥");
                 panel.Present("UU 远程已连接", true, true, null, null,
-                    "本机解锁请点右下角小锁，或在托盘选择「本机密码解锁」。");
+                    TrayApp.RemoteUnlockHint, 2);
                 CheckActions(panel, true, "退出防窥模式");
                 Check(!panel.Choose.Enabled, "wallpaper disabled during cover");
                 Snapshot(panel, "panel-active.png");
@@ -367,14 +421,21 @@ namespace UUPrivacy
                     "很长很长的壁纸文件名 & 城市山景和远方的云雾.png", "远程连接约 3 分钟后，会提醒你开启防窥。");
                 Check(panel.Follow.Visible && panel.Follow.Enabled && panel.Choose.Enabled, "restore wallpaper controls");
                 CheckActions(panel, false, "开启防窥");
-                panel.Scale(new SizeF(1.25f, 1.25f));
+                panel.Toggle.Select();
+                foreach (Control target in new Control[] { panel.Preview, panel.Follow, panel.Choose, panel.Login, panel.HidePointer })
+                {
+                    Check(panel.SelectNextControl(panel.ActiveControl, true, true, true, false)
+                        && panel.ActiveControl == target, "keyboard tab order: " + target.Text);
+                }
+                panel.FitDpi(120);
                 CheckActions(panel, false, "开启防窥");
                 panel.Present("UU 远程已连接", true, true, 15, "example.jpg", "串流预览");
                 Check(!panel.Follow.Enabled, "wallpaper disabled during preview");
                 CheckActions(panel, true, "结束预览");
-                panel.Scale(new SizeF(1.2f, 1.2f));
+                panel.FitDpi(144);
                 CheckActions(panel, true, "结束预览");
-                Console.WriteLine("PASS: dashboard actions, wallpaper, settings and scaling");
+                CheckPanelSizes(panel);
+                Console.WriteLine("PASS: dashboard actions, wallpaper, tab order, settings and scaling");
             }
         }
 

@@ -111,7 +111,8 @@ namespace UUPrivacy
         Form prompt;
         bool probing, quitting, previewOnly, startupPreview, configuringPassword;
         long nextProbe, previewUntil;
-        string geometry = "", lastState = "正在检查 UU 远程连接";
+        string geometry = "";
+        bool checkingLink = true, coverageRetry;
         bool Covered { get { return screens.Count > 0; } }
 
         internal TrayApp(EventWaitHandle command, bool hidden, bool timedPreview)
@@ -269,19 +270,31 @@ namespace UUPrivacy
             if (local && !localCursorHidden) { Cursor.Hide(); localCursorHidden = true; }
         }
 
+        // The remote-input grace period can outlast a successful link sample.
+        internal static string ConnectionText(Link sample, bool remoteInput, bool checking)
+        {
+            if (checking) return "正在检查 UU 远程连接";
+            if (sample == Link.Streaming) return "UU 远程已连接";
+            if (remoteInput) return "正在确认远程连接";
+            return sample == Link.Offline ? "未检测到远程连接" : "连接状态待确认";
+        }
+
+        internal const string RemoteUnlockHint = "点右下角小锁，或在托盘选「本机密码解锁」。";
+
         void RefreshPanel()
         {
             bool previewing = Covered && previewUntil > 0;
             long? remaining = previewing ? (long?)Reminder.Remaining(previewUntil, elapsed.ElapsedMilliseconds) : null;
-            string tip = cursorUnavailable ? "光标切换失败，请关闭隐藏鼠标指针后重试。"
-                : password != null ? "看到实体屏上的密码框后再输入。按 Esc 或闲置 15 秒返回。"
+            bool recovering = Covered && coverageRetry;
+            string tip = cursorUnavailable ? "指针切换失败，请关闭「串流时隐藏指针」后重试。"
+                : password != null ? "看到本机密码框再输入。按 Esc 或闲置 15 秒返回。"
                 : phone != null ? "请在控制端确认是否退出防窥。"
-                : Covered && streaming ? "本机解锁请点右下角小锁，或在托盘选择「本机密码解锁」。"
-                : Covered && lastLink == Link.Unknown ? "键盘唤醒已暂停。请点右下角小锁或托盘里的「本机密码解锁」。"
-                : Covered ? "按空格或回车，看到密码框再输入。按 Esc 或闲置 15 秒返回。"
+                : Covered && streaming ? RemoteUnlockHint
+                : Covered && lastLink == Link.Unknown ? "键盘唤醒已暂停，请点右下角小锁或从托盘解锁。"
+                : Covered ? "按空格或回车唤醒，看到密码框后再输入。"
                 : "远程连接约 3 分钟后，会提醒你开启防窥。";
-            panel.Present(lastState, streaming, Covered, remaining,
-                Path.GetFileName(wallpaperPath), tip);
+            panel.Present(ConnectionText(lastLink, streaming, checkingLink), lastLink == Link.Streaming,
+                Covered, remaining, Path.GetFileName(wallpaperPath), tip, screens.Count, recovering, cursorUnavailable);
         }
 
         void RequestPassword()
@@ -358,9 +371,11 @@ namespace UUPrivacy
                 }
                 wallpaper = LoadSelectedWallpaper();
                 lastLink = probe.Read();
+                checkingLink = false;
                 streaming = lastLink == Link.Streaming; missingStream = 0;
                 if (!timed && streaming) PreparePhonePanel();
                 Rebuild();
+                coverageRetry = false;
                 previewUntil = timed ? elapsed.ElapsedMilliseconds + 15000 : 0;
                 // Only a completed full activation counts as a decision. Neither
                 // a cancelled setup nor ending a preview consumes the reminder.
@@ -482,8 +497,14 @@ namespace UUPrivacy
                 if (previewUntil > 0 && panel.Visible) RefreshPanel();
                 if (geometry != Geometry(Screen.AllScreens))
                 {
-                    try { Rebuild(); }
-                    catch (Exception) { lastState = "显示器变化，正在重试覆盖"; RefreshPanel(); }
+                    try { Rebuild(); coverageRetry = false; }
+                    catch (Exception) { coverageRetry = true; }
+                    RefreshPanel();
+                }
+                else if (coverageRetry)
+                {
+                    coverageRetry = false;
+                    RefreshPanel();
                 }
                 if (DateTime.Now.Second < 2) foreach (var f in screens) f.Invalidate();
             }
@@ -494,9 +515,8 @@ namespace UUPrivacy
             finally { probing = false; }
             if (quitting || panel.IsDisposed) return;
             nextProbe = elapsed.ElapsedMilliseconds + 4000;
+            checkingLink = false;
             UpdateInputMode(state);
-            lastState = state == Link.Streaming ? "UU 远程已连接" :
-                state == Link.Offline ? "未检测到远程连接" : "连接状态待确认";
             bool ask = reminder.Update(state, elapsed.ElapsedMilliseconds / 1000, Covered && previewUntil == 0);
             if (!ask || Covered || configuringPassword) ClosePrompt();
             else if (prompt == null) ShowPrompt();
