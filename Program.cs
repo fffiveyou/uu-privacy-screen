@@ -15,10 +15,11 @@ namespace UUPrivacy
     static class Program
     {
         [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-        [STAThread]
+        [MTAThread]
         static int Main(string[] args)
         {
             bool preview = args.Contains("--preview");
+            if (args.Contains("--watch-worker")) return new Recovery().Supervise(true, true);
             if (!args.Contains("--tray-worker"))
             {
                 if (!preview) return new Recovery().Supervise(args.Contains("--tray"));
@@ -27,6 +28,16 @@ namespace UUPrivacy
                     { UseShellExecute = false };
                 return StreamCursor.RunWorker(info);
             }
+            int result = 1;
+            var ui = new Thread(delegate() { result = RunTray(args, preview); });
+            ui.SetApartmentState(ApartmentState.STA);
+            ui.Start();
+            ui.Join();
+            return result;
+        }
+
+        static int RunTray(string[] args, bool preview)
+        {
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -36,6 +47,7 @@ namespace UUPrivacy
                 if (!first) { if (!args.Contains("--tray")) wake.Set(); return 0; }
                 using (var app = new TrayApp(wake, args.Contains("--tray"), args.Contains("--preview")))
                 {
+                    if (!preview) GuardLease.StartMonitor();
                     Recovery.Log("started");
                     Application.Run(app);
                     string reason = Recovery.ShuttingDown ? "session_end" : app.ExitReason;

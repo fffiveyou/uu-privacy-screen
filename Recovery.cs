@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -13,7 +14,7 @@ namespace UUPrivacy
     // holds a separate recovery flag for each worker, including duplicate starts.
     internal sealed class StreamCursor : IDisposable
     {
-        const string Flag = "UU_PRIVACY_CURSOR_GUARD";
+        internal const string Flag = "UU_PRIVACY_CURSOR_GUARD";
         [DllImport("Magnification.dll", ExactSpelling = true)]
         static extern bool MagInitialize();
         [DllImport("Magnification.dll", ExactSpelling = true)]
@@ -27,7 +28,7 @@ namespace UUPrivacy
         internal StreamCursor(System.Threading.EventWaitHandle marker, Func<bool, bool> change)
         { pending = marker; setVisible = change; }
 
-        static bool RestoreAfterExit()
+        internal static bool RestoreAfterExit()
         {
             try
             {
@@ -83,12 +84,9 @@ namespace UUPrivacy
                 System.Threading.EventResetMode.ManualReset, name))
             {
                 info.EnvironmentVariables[Flag] = name;
+                using (var lease = new GuardLease(name, true))
                 using (var child = Process.Start(info))
-                {
-                    child.WaitForExit();
-                    if (marker.WaitOne(0) && !RetryRestore(RestoreAfterExit)) Recovery.Log("cursor_restore_failed");
-                    return child.ExitCode;
-                }
+                    return lease.Watch(child, marker, 1);
             }
         }
         internal bool SetHidden(bool hide)
@@ -111,6 +109,145 @@ namespace UUPrivacy
             if (pending != null) pending.Dispose();
         }
     }
+
+    // One local, non-persistent mapping per worker. Only the worker changes
+    // Owner, and only after the replacement has pinned its process handle.
+    // An old supervisor must recheck ownership AFTER observing a worker exit.
+    internal sealed class GuardLease : IDisposable
+    {
+        const int Owner = 0, Beat = 4, Ready = 8, Size = 12;
+        const string Target = "UU_PRIVACY_GUARD_TARGET";
+        readonly MemoryMappedFile file;
+        readonly MemoryMappedViewAccessor state;
+        readonly string name;
+
+        internal GuardLease(string marker, bool create)
+        {
+            name = marker;
+            file = create ? MemoryMappedFile.CreateNew(name + ".lease", Size)
+                          : MemoryMappedFile.OpenExisting(name + ".lease", MemoryMappedFileRights.ReadWrite);
+            state = file.CreateViewAccessor(0, Size);
+            if (create) state.Write(Owner, 1);
+        }
+
+        public void Dispose() { state.Dispose(); file.Dispose(); }
+
+        internal int Watch(Process worker, EventWaitHandle marker, int generation)
+        {
+            int beat = 0;
+            while (state.ReadInt32(Owner) == generation)
+            {
+                state.Write(Beat, ++beat);
+                if (!worker.WaitForExit(750)) continue;
+                if (state.ReadInt32(Owner) != generation) break;
+                if (marker.WaitOne(0) && !StreamCursor.RetryRestore(StreamCursor.RestoreAfterExit))
+                    Recovery.Log("cursor_restore_failed");
+                return worker.ExitCode;
+            }
+            return 0;
+        }
+
+        // Called only by the single-instance tray worker, never a preview.
+        internal static void StartMonitor()
+        {
+            string name = Environment.GetEnvironmentVariable(StreamCursor.Flag);
+            if (String.IsNullOrEmpty(name)) return;
+            var thread = new Thread(delegate()
+            {
+                try
+                {
+                    using (var lease = new GuardLease(name, false)) lease.Monitor();
+                }
+                catch (Exception ex) { Recovery.Log("guard_monitor_failed " + ex.GetType().Name); }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        void Monitor()
+        {
+            int last = 0, missed = 0, generation = 1;
+            var retries = new Recovery();
+            var elapsed = Stopwatch.StartNew();
+            using (var self = Process.GetCurrentProcess())
+            {
+                string identity = self.Id + ":" + self.StartTime.ToFileTimeUtc() + ":";
+                while (!Recovery.ShuttingDown)
+                {
+                    Thread.Sleep(1000);
+                    int beat = state.ReadInt32(Beat);
+                    if (beat != last) { last = beat; missed = 0; continue; }
+                    // Count successive misses, not wall time across sleep/resume.
+                    if (++missed < 6) continue;
+                    missed = 0;
+                    int delay = retries.Delay(elapsed.ElapsedMilliseconds / 1000);
+                    if (delay == 0) { Recovery.Log("guard_restart_limit"); Thread.Sleep(60000); continue; }
+                    Recovery.Log("guard_heartbeat_lost retry_ms=" + delay);
+                    Thread.Sleep(delay);
+                    if (Recovery.ShuttingDown || state.ReadInt32(Beat) != last) continue;
+                    var info = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--watch-worker")
+                        { UseShellExecute = false };
+                    info.EnvironmentVariables[Target] = identity + (++generation);
+                    try
+                    {
+                        using (var replacement = Process.Start(info))
+                        {
+                            for (int i = 0; i < 50 && !replacement.WaitForExit(100); ++i)
+                            {
+                                if (state.ReadInt32(Ready) != generation) continue;
+                                if (Recovery.ShuttingDown || state.ReadInt32(Beat) != last) break;
+                                state.Write(Owner, generation);
+                                Recovery.Log("guard_replaced");
+                                break;
+                            }
+                        }
+                    }
+                    catch (System.ComponentModel.Win32Exception ex) { Recovery.Log("guard_launch_failed code=" + ex.NativeErrorCode); }
+                }
+            }
+        }
+
+        internal static int Attach()
+        {
+            string name = Environment.GetEnvironmentVariable(StreamCursor.Flag);
+            string[] target = (Environment.GetEnvironmentVariable(Target) ?? "").Split(':');
+            int pid, generation;
+            long started;
+            if (String.IsNullOrEmpty(name) || target.Length != 3 || !Int32.TryParse(target[0], out pid)
+                || !Int64.TryParse(target[1], out started) || !Int32.TryParse(target[2], out generation)
+                || generation < 2) return 0;
+            try
+            {
+                using (var worker = Process.GetProcessById(pid))
+                using (var marker = EventWaitHandle.OpenExisting(name))
+                using (var lease = new GuardLease(name, false))
+                {
+                    if (worker.Handle == IntPtr.Zero || worker.StartTime.ToFileTimeUtc() != started ||
+                        !String.Equals(worker.MainModule.FileName, Assembly.GetExecutingAssembly().Location,
+                            StringComparison.OrdinalIgnoreCase)) return 0;
+                    // A late candidate cannot claim a newer handoff.
+                    for (int i = 0; i < 100; ++i)
+                    {
+                        int owner = lease.state.ReadInt32(Owner);
+                        if (owner == generation) return lease.Watch(worker, marker, generation);
+                        if (owner > generation) return 0;
+                        if (i == 0) lease.state.Write(Ready, generation);
+                        Thread.Sleep(100);
+                    }
+                    if (lease.state.ReadInt32(Owner) == generation)
+                        return lease.Watch(worker, marker, generation);
+                }
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (WaitHandleCannotBeOpenedException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.ComponentModel.Win32Exception ex) { Recovery.Log("guard_attach_failed code=" + ex.NativeErrorCode); }
+            return 0;
+        }
+    }
+
 
     internal sealed class Recovery
     {
@@ -142,6 +279,9 @@ namespace UUPrivacy
         {
             try
             {
+#if GUARD_TEST
+                Console.WriteLine(message);
+#else
                 string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 string dir = Path.Combine(root, "UUPrivacy");
                 Directory.CreateDirectory(dir);
@@ -152,12 +292,13 @@ namespace UUPrivacy
                     File.WriteAllText(path, "");
                 }
                 File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + message + Environment.NewLine);
+#endif
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
 
-        internal int Supervise(bool tray)
+        internal int Supervise(bool tray, bool attach = false)
         {
             Stopwatch elapsed = Stopwatch.StartNew();
             while (!Recovery.ShuttingDown)
@@ -165,9 +306,10 @@ namespace UUPrivacy
                 int code;
                 try
                 {
-                    var info = new ProcessStartInfo(Application.ExecutablePath,
+                    var info = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
                         tray ? "--tray-worker --tray" : "--tray-worker") { UseShellExecute = false };
-                    code = StreamCursor.RunWorker(info);
+                    code = attach ? GuardLease.Attach() : StreamCursor.RunWorker(info);
+                    attach = false;
                 }
                 catch (System.ComponentModel.Win32Exception ex)
                 {

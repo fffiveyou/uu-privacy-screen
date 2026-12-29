@@ -2,7 +2,7 @@
 
 Windows 桌面防窥工具，配合 UU 远程使用。本机显示锁屏风格的壁纸、时钟和密码输入界面，远端通过兼容的屏幕采集方式继续查看和操作桌面。
 
-## 使用（v0.1.4）
+## 使用（v0.1.5）
 
 下载 [UUPrivacy.exe](https://github.com/fffiveyou/uu-privacy-screen/releases/latest/download/UUPrivacy.exe)，在被控电脑上运行。
 
@@ -35,9 +35,11 @@ Windows 桌面防窥工具，配合 UU 远程使用。本机显示锁屏风格�
 
 每位使用者自行设置应用密码。程序仅在当前 Windows 用户的本机注册表保存随机盐和 PBKDF2-SHA256 校验值。
 
-## Windows 后台运行（v0.1.1）
+## Windows 后台运行（v0.1.5）
 
-正式版运行时，任务管理器中通常会看到两个同名进程。一个负责托盘和业务，另一个等待它退出。若工作进程异常终止，分别延迟 3 秒、6 秒在后台重启，10 分钟内最多重试两次。正常退出时两个进程都会结束，不会添加额外启动项或服务。
+正式版运行时，任务管理器中通常会看到两个同名进程。一个负责托盘和遮罩，另一个负责守护。若工作进程异常终止，分别延迟 3 秒、6 秒在后台重启，10 分钟内最多重试两次。正常退出时两个进程都会结束，不会添加额外启动项或服务。
+
+守护进程挂起或单独退出时，托盘进程连续 6 次收不到心跳，会延迟 3 秒复核，仍无响应才启动替代守护。第二次延迟 6 秒，10 分钟内最多尝试两次，之后等待额度恢复。接管保留原托盘、遮罩和光标恢复标记。旧守护恢复响应后会自行退出。预览进程不参与接管。
 
 每 15 秒检查一次托盘，连续两次缺失才重新注册图标。折叠在任务栏里的图标仍然有效。日志记录正常退出、系统结束会话、异常退出码和恢复结果。
 
@@ -52,6 +54,13 @@ Windows 桌面防窥工具，配合 UU 远程使用。本机显示锁屏风格�
 ```powershell
 .\build.ps1
 .\check-reminder.ps1
+```
+
+守护故障测试使用独立进程模拟挂起、接管、异常退出和正常退出，不操作实际托盘。请在仓库根目录执行。
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /define:GUARD_TEST /main:UUPrivacy.GuardCheck "/out:$env:TEMP\GuardCheck.exe" tests\CheckGuard.cs Recovery.cs
+if ($LASTEXITCODE -eq 0) { & "$env:TEMP\GuardCheck.exe" }
 ```
 
 源码、便携 EXE 和说明共同保存在本仓库。当前已有连接与画面实机联测、提醒规则检查记录，更多显卡及 UU 版本的兼容性需要后续验证。
